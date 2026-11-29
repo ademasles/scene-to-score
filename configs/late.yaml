@@ -1,0 +1,15 @@
+# B2: late fusion of video-only and text-only predictions (no training).
+# Run with `just late`; overrides go after the recipe name, e.g. `just late seeds=[0]`.
+defaults:
+  - paths: default
+  - _self_
+
+# Methods whose predictions are combined (folders of outputs/preds/), and the method written.
+video_method: video-only
+text_method: text-only
+out_method: late
+# Condition of the files read and written (the models' regular output).
+condition: both
+seeds: [0, 1, 2]
+splits: [val, test]
+preds_dir: outputs/preds
