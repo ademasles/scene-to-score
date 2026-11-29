@@ -17,8 +17,9 @@ log = logging.getLogger(__name__)
 
 VALIDATION_FRACTION = 0.1
 # Not 0: the movie subset (data.subset_seed = 0) draws from the same sorted list with
-# random.Random(0), and the two draws then share most of their movies (157 of the 166
-# validation movies fell inside the 400-movie subset). Seed 1 gives the expected ~10 %.
+# random.Random(0), and the two draws then share most of their movies (158 of the 166
+# validation movies fell inside the 400-movie subset). Seed 1 gives 33, close to the
+# 166 * 400 / 1655 = 40 of an independent draw.
 VALIDATION_SEED = 1
 INDEX_PATTERNS = ["metadata.csv", "splits/train.txt", "splits/test.txt"]
 PROJECT_ROOT = Path(__file__).resolve().parents[3]

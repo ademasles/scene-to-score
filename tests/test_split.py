@@ -106,15 +106,15 @@ def test_create_splits_rejects_invalid_fraction(tmp_path: Path) -> None:
 
 
 def test_validation_draw_is_independent_of_the_movie_subset(tmp_path: Path) -> None:
-    # OSSL-v2 sizes: 1,489 training movies, a 400-movie subset drawn with subset_seed 0.
+    # OSSL-v2 sizes: 1,655 official training movies, a 400-movie subset drawn with subset_seed 0.
     _write_official_splits(
-        tmp_path, [f"{movie_id}_0_0_2000" for movie_id in range(1489)], ["9999_0_0_2000"]
+        tmp_path, [f"{movie_id}_0_0_2000" for movie_id in range(1655)], ["9999_0_0_2000"]
     )
     _, validation_movies = create_splits(tmp_path, seed=VALIDATION_SEED)
-    clips = [parse_clip_id(f"{m}_0_0_2000", "train") for m in range(1489)]
+    clips = [parse_clip_id(f"{m}_0_0_2000", "train") for m in range(1655)]
     subset = {c.movie_id for c in select_movies(clips, 400, 0)}
 
     overlap = len(subset & set(validation_movies))
 
-    # about 10 % of the subset, as for an independent draw (166 * 400 / 1489 = 45)
+    # about 10 % of the subset, as for an independent draw (166 * 400 / 1655 = 40)
     assert 25 <= overlap <= 65
