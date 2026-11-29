@@ -1,0 +1,17 @@
+# B2: late fusion of video-only and text-only predictions (no training).
+# Run with `just late`; overrides go after the recipe name, e.g. `just late seeds=[0]`.
+defaults:
+  - paths: default
+  - _self_
+
+# Methods whose predictions are combined (folders of outputs/preds/), and the method written.
+video_method: video-only
+text_method: text-only
+out_method: late
+# Conditions of the files read (what train.py writes for each model) and of the file written.
+video_condition: video_only
+text_condition: text_only
+out_condition: both
+seeds: [0, 1, 2]
+splits: [val, test]
+preds_dir: outputs/preds
