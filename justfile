@@ -35,6 +35,10 @@ kernel:
 download *ARGS:
     uv run python -m scene_to_score.data.download {{ARGS}}
 
+# Create the fixed validation-film list and print the C1 dataset audit.
+make-split *ARGS:
+    uv run python -m scene_to_score.data.split {{ARGS}}
+
 # A2: MusicLDM from CLAP audio vectors; writes wav files and summary.json under outputs/
 musicldm-smoke *ARGS:
     uv run python scripts/musicldm_smoke.py {{ARGS}}
@@ -47,6 +51,15 @@ extract-video *ARGS:
 # `just extract-text 'variants=[full]' max_films=50`
 extract-text *ARGS:
     uv run python -m scene_to_score.features.text {{ARGS}}
+
+# A4: train on cached features, e.g. `just train objective=cosine method=video_only-dinov2-cos`
+train *ARGS:
+    uv run python -m scene_to_score.train {{ARGS}}
+
+# C2: CLAP audio vectors of the music (the targets), same subset as the video, e.g.
+# `just extract-music data.n_train_movies=400 data.n_test_movies=100`
+extract-music *ARGS:
+    uv run python -m scene_to_score.features.music {{ARGS}}
 
 # B2: late fusion of the video-only and text-only predictions (no training), e.g.
 # `just late seeds=[0]`

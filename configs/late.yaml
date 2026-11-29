@@ -8,8 +8,10 @@ defaults:
 video_method: video-only
 text_method: text-only
 out_method: late
-# Condition of the files read and written (the models' regular output).
-condition: both
+# Conditions of the files read (what train.py writes for each model) and of the file written.
+video_condition: video_only
+text_condition: text_only
+out_condition: both
 seeds: [0, 1, 2]
 splits: [val, test]
 preds_dir: outputs/preds
