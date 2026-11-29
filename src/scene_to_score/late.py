@@ -6,11 +6,8 @@ prediction against the real music vectors). One ``alpha`` per seed; the video-on
 predictions of the same seed are combined, then written in format 1.5 under the method
 ``out_method`` for ``val`` and ``test``.
 
-Predictions read: ``<preds_dir>/<video_method>/seed<k>/<split>_<video_condition>.npz`` and
-``<preds_dir>/<text_method>/seed<k>/<split>_<text_condition>.npz``. Targets: the validation films
-are held out of the train cache, so their music vectors are read from
-``<features_dir>/music/clap/train_{ids.txt,z.npy}`` (format 1.3). Alpha is chosen with the R@10
-of training (middle segment of each clip, cross-film), so it matches the reported metric.
+Predictions read: ``<preds_dir>/<video_method>/seed<k>/<split>_<condition>.npz`` and the same
+for ``text_method``. Targets: ``<features_dir>/music/clap/val_{ids.txt,z.npy}`` (format 1.3).
 """
 
 import json
@@ -20,7 +17,6 @@ from pathlib import Path
 
 import hydra
 import numpy as np
-import torch
 from omegaconf import DictConfig
 
 from scene_to_score.predictions import (
@@ -29,8 +25,6 @@ from scene_to_score.predictions import (
     prediction_path,
     save_predictions,
 )
-from scene_to_score.train import evaluation_rows
-from scene_to_score.train import recall_at_k as _recall_at_k
 
 log = logging.getLogger(__name__)
 
@@ -53,30 +47,33 @@ def combine(z_video: np.ndarray, z_text: np.ndarray, alpha: float) -> np.ndarray
     return normalise(alpha * z_video + (1.0 - alpha) * z_text)
 
 
-def recall_at_k(z_hat: np.ndarray, targets: np.ndarray, ids: Sequence[str], k: int = 10) -> float:
-    """R@k of training: middle segment of each clip, every other clip as a candidate.
+def recall_at_k(z_hat: np.ndarray, targets: np.ndarray, k: int = 10, chunk: int = 1024) -> float:
+    """Share of rows whose own target is among the ``k`` most similar of all ``targets``.
 
-    Row ``i`` of ``z_hat`` is matched with row ``i`` of ``targets``; ties count against the
-    true music.
+    Row ``i`` of ``z_hat`` is matched with row ``i`` of ``targets``. This is only used to pick
+    alpha; the reported metrics come from the common evaluation script (C3).
     """
-    if targets.shape[0] != z_hat.shape[0] or len(ids) != z_hat.shape[0]:
-        raise ValueError(
-            f"{z_hat.shape[0]} predictions, {targets.shape[0]} targets, {len(ids)} ids"
-        )
-    rows = evaluation_rows(ids)
-    return _recall_at_k(torch.from_numpy(z_hat[rows]), torch.from_numpy(targets[rows]), k)
+    n = z_hat.shape[0]
+    if targets.shape[0] != n:
+        raise ValueError(f"{n} predictions but {targets.shape[0]} targets")
+    hits = 0
+    for start in range(0, n, chunk):
+        sims = z_hat[start : start + chunk] @ targets.T
+        own = sims[np.arange(sims.shape[0]), np.arange(start, start + sims.shape[0])]
+        ranks = 1 + (sims > own[:, None]).sum(axis=1)
+        hits += int((ranks <= k).sum())
+    return hits / n
 
 
 def select_alpha(
     z_video: np.ndarray,
     z_text: np.ndarray,
     targets: np.ndarray,
-    ids: Sequence[str],
     alphas: Sequence[float] = ALPHAS,
     k: int = 10,
 ) -> tuple[float, dict[float, float]]:
     """The alpha with the best validation R@k (the first one on a tie) and every score."""
-    scores = {a: recall_at_k(combine(z_video, z_text, a), targets, ids, k) for a in alphas}
+    scores = {a: recall_at_k(combine(z_video, z_text, a), targets, k) for a in alphas}
     best = max(scores, key=lambda a: scores[a])
     return best, scores
 
@@ -103,14 +100,10 @@ def _aligned(
 
 
 def load_targets(features_dir: Path, split: str, ids: Sequence[str]) -> np.ndarray:
-    """Real CLAP music vectors (float32, N x 512) of ``ids``, from ``music/clap/``.
-
-    ``val`` has no cache split of its own: its films are held out of ``train``.
-    """
+    """Real CLAP music vectors (float32, N x 512) of ``ids``, from ``music/clap/``."""
     folder = features_dir / "music" / "clap"
-    cached = "train" if split == "val" else split
-    stored = (folder / f"{cached}_ids.txt").read_text().split()
-    z = np.load(folder / f"{cached}_z.npy", mmap_mode="r")
+    stored = (folder / f"{split}_ids.txt").read_text().split()
+    z = np.load(folder / f"{split}_z.npy", mmap_mode="r")
     row = {segment_id: i for i, segment_id in enumerate(stored)}
     missing = [segment_id for segment_id in ids if segment_id not in row]
     if missing:
@@ -126,18 +119,32 @@ def run_seed(
     text_method: str,
     out_method: str,
     seed: int,
-    video_condition: str = "video_only",
-    text_condition: str = "text_only",
-    out_condition: str = "both",
+    condition: str = "both",
+    video_condition: str | None = None,
+    text_condition: str | None = None,
+    reuse_alpha: bool = False,
     splits: Sequence[str] = ("val", "test"),
     alphas: Sequence[float] = ALPHAS,
 ) -> float:
-    """Choose alpha on val, write the combined predictions of every split, return alpha."""
+    """Choose alpha on val, write the combined predictions of every split, return alpha.
+
+    The predictions of the two models are read under ``video_condition`` and ``text_condition``
+    (both default to ``condition``) and written under ``condition``. With ``reuse_alpha`` the
+    alpha already chosen for this method and seed (``alpha.json``) is used instead of a new
+    selection: this is how the ``text_shuffled`` ablation keeps the alpha of the real texts.
+    """
+    video_condition = video_condition or condition
+    text_condition = text_condition or condition
+    out_val = prediction_path(preds_dir, out_method, seed, "val", condition)
+    alpha_file = out_val.with_name("alpha.json")
     v_path = prediction_path(preds_dir, video_method, seed, "val", video_condition)
     t_path = prediction_path(preds_dir, text_method, seed, "val", text_condition)
     pair = (load_predictions(v_path), load_predictions(t_path))
     ids, z_v, z_t = _aligned(*pair, v_path, t_path)
-    alpha, scores = select_alpha(z_v, z_t, load_targets(features_dir, "val", ids), ids, alphas)
+    if reuse_alpha:
+        alpha, scores = float(json.loads(alpha_file.read_text())["alpha"]), {}
+    else:
+        alpha, scores = select_alpha(z_v, z_t, load_targets(features_dir, "val", ids), alphas)
     log.info("seed %d: alpha=%.1f, val R@10 by alpha: %s", seed, alpha, scores)
 
     for split in splits:
@@ -148,12 +155,12 @@ def run_seed(
             continue
         pair = (load_predictions(v_path), load_predictions(t_path))
         ids, z_v, z_t = _aligned(*pair, v_path, t_path)
-        out = prediction_path(preds_dir, out_method, seed, split, out_condition)
+        out = prediction_path(preds_dir, out_method, seed, split, condition)
         save_predictions(out, Predictions(segment_ids=ids, z_hat=combine(z_v, z_t, alpha)))
-    info = {"alpha": alpha, "val_r10_by_alpha": {str(a): s for a, s in scores.items()}}
-    out_val = prediction_path(preds_dir, out_method, seed, "val", out_condition)
-    out_val.parent.mkdir(parents=True, exist_ok=True)
-    out_val.with_name("alpha.json").write_text(json.dumps(info, indent=2) + "\n")
+    if not reuse_alpha:
+        info = {"alpha": alpha, "val_r10_by_alpha": {str(a): s for a, s in scores.items()}}
+        alpha_file.parent.mkdir(parents=True, exist_ok=True)
+        alpha_file.write_text(json.dumps(info, indent=2) + "\n")
     return alpha
 
 
@@ -167,9 +174,10 @@ def main(cfg: DictConfig) -> None:
             text_method=cfg.text_method,
             out_method=cfg.out_method,
             seed=int(seed),
+            condition=cfg.condition,
             video_condition=cfg.video_condition,
             text_condition=cfg.text_condition,
-            out_condition=cfg.out_condition,
+            reuse_alpha=cfg.reuse_alpha,
             splits=list(cfg.splits),
         )
 

@@ -52,7 +52,7 @@ extract-video *ARGS:
 extract-text *ARGS:
     uv run python -m scene_to_score.features.text {{ARGS}}
 
-# A4: train on cached features, e.g. `just train objective=cosine method=video_only-dinov2-cos`
+# A4: train one model, e.g. `just train fusion=early condition=both method=early-dinov2-full`
 train *ARGS:
     uv run python -m scene_to_score.train {{ARGS}}
 
@@ -65,3 +65,13 @@ extract-music *ARGS:
 # `just late seeds=[0]`
 late *ARGS:
     uv run python -m scene_to_score.late {{ARGS}}
+
+# B3: video_only and text_shuffled predictions of a fusion, 3 seeds. Pass the best lr and weight
+# decay of the grid, e.g. `just ablate-conditions early dinov2-large lr=3e-4 weight_decay=1e-2`
+ablate-conditions fusion encoder *ARGS:
+    for s in 0 1 2; do uv run python -m scene_to_score.train fusion={{fusion}} video_encoder={{encoder}} condition=both 'extra_conditions=[video_only,text_shuffled]' seed=$s method={{fusion}}-{{encoder}}-full {{ARGS}}; done
+
+# B3: text variants of the best fusion: noyear with 3 seeds, genres and synopsis with 1 seed
+ablate-text fusion encoder *ARGS:
+    for s in 0 1 2; do uv run python -m scene_to_score.train fusion={{fusion}} video_encoder={{encoder}} condition=both text_variant=noyear seed=$s method={{fusion}}-{{encoder}}-noyear {{ARGS}}; done
+    for v in genres synopsis; do uv run python -m scene_to_score.train fusion={{fusion}} video_encoder={{encoder}} condition=both text_variant=$v seed=0 method={{fusion}}-{{encoder}}-$v {{ARGS}}; done
