@@ -8,6 +8,7 @@ from omegaconf import OmegaConf
 
 from scene_to_score.audio import write_wav
 from scene_to_score.demo import (
+    audio_spans,
     encode_windows,
     join,
     load_predictor,
@@ -49,14 +50,32 @@ def test_windows_cover_the_video_and_end_with_it() -> None:
         windows(0.0, 10.0)
 
 
-def test_join_crossfades_overlaps_and_keeps_levels() -> None:
-    rate = 10
-    spans = [(0.0, 10.0), (5.0, 15.0)]
-    out = join([np.ones(100, np.float32), 3 * np.ones(100, np.float32)], spans, rate, 1.0)
-    assert out.shape == (150,)
-    np.testing.assert_allclose(out[20:45], 1.0, atol=1e-6)  # first piece alone
-    np.testing.assert_allclose(out[105:140], 3.0, atol=1e-6)  # second piece alone
-    assert 1.0 < out[95] < 3.0  # crossfade inside the overlap
+def test_audio_spans_are_back_to_back() -> None:
+    assert audio_spans(windows(25.0, 10.0)) == [(0.0, 10.0), (10.0, 20.0), (20.0, 25.0)]
+    assert audio_spans(windows(20.0, 10.0)) == [(0.0, 10.0), (10.0, 20.0)]
+    assert audio_spans(windows(4.0, 10.0)) == [(0.0, 4.0)]
+
+
+def test_join_keeps_the_level_across_boundaries() -> None:
+    rate, fade_s = 100, 0.5
+    spans = audio_spans(windows(25.0, 10.0))
+    n = round(10.5 * rate)
+    # three uncorrelated noises of unit power, each 0.5 s longer than its span
+    rng = np.random.default_rng(0)
+    pieces = [rng.normal(size=n).astype(np.float32) for _ in spans]
+    out = join(pieces, spans, rate, fade_s)
+    assert out.shape == (2500,)
+    np.testing.assert_array_equal(out[:950], pieces[0][:950])  # untouched outside the fades
+    np.testing.assert_array_equal(out[2050:], pieces[2][50:500])
+    # equal-power crossfade: the power stays ~1 across the boundaries (no dip, no zero)
+    around = out[1000:1050] ** 2
+    assert 0.5 < float(around.mean()) < 1.5
+
+
+def test_join_refuses_pieces_without_a_tail() -> None:
+    spans = [(0.0, 1.0), (1.0, 2.0)]
+    with pytest.raises(ValueError, match="needs"):
+        join([np.ones(100, np.float32), np.ones(100, np.float32)], spans, 100, 0.5)
 
 
 def test_checkpoint_round_trip_and_prediction(tmp_path: Path) -> None:

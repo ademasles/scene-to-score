@@ -12,6 +12,7 @@ import json
 import logging
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -31,6 +32,9 @@ from scene_to_score.seed import pick_device, seed_everything
 from scene_to_score.train import Predictor, build
 
 log = logging.getLogger(__name__)
+
+# MusicLDM's vocoder needs a few seconds; shorter pieces are generated longer and trimmed.
+MIN_GENERATE_S = 2.5
 
 
 def video_duration(path: Path) -> float:
@@ -82,24 +86,42 @@ def predict(model: Predictor, tokens: torch.Tensor, device: torch.device) -> tor
     return torch.nn.functional.normalize(z.float(), dim=-1)
 
 
+def audio_spans(spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Back-to-back stretches of the sound track, one per window.
+
+    The windows the predictor sees always last ``segment_s`` (the last one is moved back to end
+    with the video), but the music is laid end to end: the last window only fills what is left.
+    """
+    starts = [start for start, _ in spans[:-1]] + [spans[-2][1] if len(spans) > 1 else 0.0]
+    ends = [start for start in starts[1:]] + [spans[-1][1]]
+    return list(zip(starts, ends, strict=True))
+
+
 def join(
     pieces: list[np.ndarray], spans: list[tuple[float, float]], rate: int, fade_s: float
 ) -> np.ndarray:
-    """Place each piece at its window start; overlaps are crossfaded linearly."""
+    """Lay the pieces end to end on ``spans`` with an equal-power crossfade at each boundary.
+
+    Every piece but the last must run ``fade_s`` past its span: that tail fades out while the
+    next piece fades in, so the sum keeps its level and nothing is cut.
+    """
     total = round(spans[-1][1] * rate)
+    fade = round(fade_s * rate)
     out = np.zeros(total, dtype=np.float32)
-    weight = np.zeros(total, dtype=np.float32)
-    fade = max(1, round(fade_s * rate))
-    for piece, (start, end) in zip(pieces, spans, strict=True):
-        a = round(start * rate)
-        n = min(len(piece), round((end - start) * rate), total - a)
-        ramp = np.ones(n, dtype=np.float32)
-        k = min(fade, n // 2)
-        ramp[:k] = np.linspace(0, 1, k, endpoint=False)
-        ramp[n - k :] = np.linspace(1, 0, k, endpoint=False)
-        out[a : a + n] += piece[:n] * ramp
-        weight[a : a + n] += ramp
-    return out / np.maximum(weight, 1e-3)
+    ramp = np.sin(np.linspace(0, np.pi / 2, fade, endpoint=False, dtype=np.float32))
+    for w, (piece, (start, end)) in enumerate(zip(pieces, spans, strict=True)):
+        a, n = round(start * rate), round((end - start) * rate)
+        last = w == len(pieces) - 1
+        need = n if last else n + fade
+        if len(piece) < need:
+            raise ValueError(f"piece {w} has {len(piece)} samples, needs {need}")
+        chunk = piece[: min(need, total - a)].astype(np.float32).copy()
+        if w > 0 and fade:
+            chunk[:fade] *= ramp
+        if not last and fade:
+            chunk[n : n + fade] *= ramp[::-1].copy()
+        out[a : a + len(chunk)] += chunk
+    return out
 
 
 def nearest_training_music(
@@ -158,9 +180,13 @@ def main(cfg: DictConfig) -> None:
     state = torch.load(cfg.checkpoint, map_location="cpu", weights_only=False)
     encoder_name = state["config"]["video_encoder"]
     encoder = load_encoder(encoder_name, device, half=cfg.half)
+    timings: dict[str, float] = {}
+    t0 = time.perf_counter()
     tokens = encode_windows(encoder, video, spans, cfg.n_frames)
+    timings["encode_s"] = time.perf_counter() - t0
     model, train_cfg = load_predictor(Path(cfg.checkpoint), tokens.shape[-1], device)
     z = predict(model, tokens, device)
+    timings["encode_and_predict_s"] = time.perf_counter() - t0
     del encoder
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -185,12 +211,17 @@ def main(cfg: DictConfig) -> None:
     pipe = load_pipeline(cfg.model_id, device, half=cfg.half)
     negative = empty_text_embedding(pipe.text_encoder, pipe.tokenizer)
     rate = pipe.vocoder.config.sampling_rate
+    t0 = time.perf_counter()
+    sound = audio_spans(spans)
     pieces = [
-        generate(pipe, z[w : w + 1], negative, seconds=cfg.data.segment_s, steps=cfg.steps,
-                 guidance=cfg.guidance, seed=cfg.seed + w)[0]
-        for w in range(len(spans))
+        generate(pipe, z[w : w + 1], negative,
+                 seconds=max(MIN_GENERATE_S, end - start + cfg.crossfade_s),
+                 steps=cfg.steps, guidance=cfg.guidance, seed=cfg.seed + w)[0]
+        for w, (start, end) in enumerate(sound)
     ]  # fmt: skip
-    music = join(pieces, spans, rate, cfg.crossfade_s)
+    timings["generate_s"] = time.perf_counter() - t0
+    report["timings"] = timings
+    music = join(pieces, sound, rate, cfg.crossfade_s)
     write_wav(out_dir / "music.wav", music, rate)
     if mux(video, out_dir / "music.wav", out_dir / f"{video.stem}_scored.mp4"):
         report["output"] = str(out_dir / f"{video.stem}_scored.mp4")
