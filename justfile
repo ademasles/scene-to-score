@@ -52,6 +52,9 @@ extract-video *ARGS:
 extract-text *ARGS:
     uv run python -m scene_to_score.features.text {{ARGS}}
 
+# A4: train on cached features, e.g. `just train objective=cosine method=video_only-dinov2-cos`
+train *ARGS:
+    uv run python -m scene_to_score.train {{ARGS}}
 # C2: CLAP audio vectors of the music (the targets), same subset as the video, e.g.
 # `just extract-music data.n_train_movies=400 data.n_test_movies=100`
 extract-music *ARGS:
