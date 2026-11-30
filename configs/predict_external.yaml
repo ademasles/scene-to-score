@@ -1,0 +1,25 @@
+# C4: run the selected OSSL-v2 checkpoints on an external feature cache.
+defaults:
+  - paths: default
+  - _self_
+
+dataset: v2m-bench
+features_dir: ${paths.features_dir}/${dataset}
+checkpoint_dir: outputs/ckpt
+preds_dir: outputs/preds/${dataset}
+out_dir: outputs/eval/${dataset}
+methods: []
+seeds: [0, 1, 2]
+video_encoder: vjepa2-large
+text_variant: full
+split: test                 # an external cache only has a test split
+confirm_test: false         # scored once, with frozen settings: say so explicitly
+batch_size: 128
+# Also run the fusions on the scene descriptions (a different text from training, see
+# predict_external.py); by default they run on their null text only.
+scene_text: false
+device: auto
+
+hydra:
+  run:
+    dir: outputs/predict-external/${dataset}/${now:%Y-%m-%d}/${now:%H-%M-%S}

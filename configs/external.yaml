@@ -1,0 +1,36 @@
+# C4: out-of-domain audit and feature extraction from a local CSV manifest.
+defaults:
+  - paths: default
+  - _self_
+
+mode: audit                  # audit | extract
+dataset: v2m-bench
+root: ${paths.data_dir}/${dataset}
+manifest: ${root}/manifest.csv
+features_dir: ${paths.features_dir}/${dataset}
+audit_dir: outputs/external-audit
+split_name: test
+
+# Leave max_scenes unset for V2M-Bench: C4 uses the complete benchmark.
+max_scenes: null
+exclude_titles: []
+segment_s: 10.0
+# What the music targets encode: mix (full soundtrack: dialogue and effects included, e.g.
+# Condensed Movies) or music (a music-only track, as in OSSL-v2). Written to the cache meta.
+target_audio: mix
+video_encoder: vjepa2-large
+n_frames: 16
+video_batch_size: 8
+audio_batch_size: 32
+text_batch_size: 32
+text_variant: full
+audio_model_id: ucsd-reach/musicldm
+text_model_id: ucsd-reach/musicldm
+text_max_length: null
+half: true
+device: auto
+seed: 0
+
+hydra:
+  run:
+    dir: outputs/external/${dataset}/${now:%Y-%m-%d}/${now:%H-%M-%S}

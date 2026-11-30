@@ -211,6 +211,7 @@ class Split:
     z: torch.Tensor  # N x 512, unit norm
     groups: torch.Tensor  # N, one integer per clip
     texts: TextBank | None = None  # shared by all splits, indexed through the movie of a segment
+    text_ids: list[str] | None = None  # optional per-segment keys for external scene captions
 
     def subset(self, rows: np.ndarray) -> "Split":
         index = torch.from_numpy(rows)
@@ -221,6 +222,7 @@ class Split:
             self.z[index],
             self.groups[index],
             self.texts,
+            None if self.text_ids is None else [self.text_ids[i] for i in rows],
         )
 
     def text_batch(
@@ -229,8 +231,12 @@ class Split:
         """Text states of the movies of ``rows`` (or of the movies ``source`` maps them to)."""
         if self.texts is None:
             return None, None
-        movies = [movie_of(self.ids[row]) for row in rows]
-        return self.texts.batch([source[m] for m in movies] if source else movies)
+        keys = (
+            [self.text_ids[row] for row in rows]
+            if self.text_ids is not None
+            else [movie_of(self.ids[row]) for row in rows]
+        )
+        return self.texts.batch([source[m] for m in keys] if source else keys)
 
 
 def load_split(
