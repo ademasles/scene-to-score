@@ -76,6 +76,28 @@ ablate-conditions fusion encoder *ARGS:
 ablate-text fusion encoder *ARGS:
     set -e; for v in full noyear genres synopsis; do for s in 0 1 2; do uv run python -m scene_to_score.train fusion={{fusion}} video_encoder={{encoder}} text_variant=$v text_input=pooled seed=$s method={{fusion}}-{{encoder}}-$v-pooled {{ARGS}}; done; done
 
+# C3: score every prediction file (mean ± std over seeds), e.g. `just evaluate` on val, and
+# `just evaluate split=test confirm_test=true` once at the end; writes outputs/eval/<split>.md
+evaluate *ARGS:
+    uv run python -m scene_to_score.evaluate {{ARGS}}
+
+# C3: random, mean-music, untrained CLAP-text, and nearest-training-video references, e.g.
+# `just baselines video_encoder=vjepa2-large text_variant=full`
+baselines *ARGS:
+    uv run python -m scene_to_score.evaluate mode=baselines {{ARGS}}
+
+# C4: audit local external media before feature extraction; input is a manifest CSV.
+audit-external *ARGS:
+    uv run python -m scene_to_score.features.external mode=audit {{ARGS}}
+
+# C4: extract music targets, video tokens and text features for every scene in the manifest.
+extract-external *ARGS:
+    uv run python -m scene_to_score.features.external mode=extract {{ARGS}}
+
+# C4: predict on the external cache and write the same retrieval table as C3.
+predict-external *ARGS:
+    uv run python -m scene_to_score.predict_external {{ARGS}}
+
 # Demo: an unseen mp4 in, the same video with generated music out, e.g.
 # `just demo input=clip.mp4 checkpoint=outputs/ckpt/video_only-vjepa2/seed0.pt`
 demo *ARGS:

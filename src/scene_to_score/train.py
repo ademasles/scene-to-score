@@ -29,6 +29,7 @@ from scene_to_score import fusion as fusion_lib
 from scene_to_score.features.cache import read_features, read_targets
 from scene_to_score.heads import Head
 from scene_to_score.losses import InfoNCE, cosine_loss
+from scene_to_score.metrics import recall_at_k as _recall_at_k
 from scene_to_score.predictions import Predictions, prediction_path, save_predictions
 from scene_to_score.seed import pick_device, seed_everything
 
@@ -210,6 +211,7 @@ class Split:
     z: torch.Tensor  # N x 512, unit norm
     groups: torch.Tensor  # N, one integer per clip
     texts: TextBank | None = None  # shared by all splits, indexed through the movie of a segment
+    text_ids: list[str] | None = None  # optional per-segment keys for external scene captions
 
     def subset(self, rows: np.ndarray) -> "Split":
         index = torch.from_numpy(rows)
@@ -220,6 +222,7 @@ class Split:
             self.z[index],
             self.groups[index],
             self.texts,
+            None if self.text_ids is None else [self.text_ids[i] for i in rows],
         )
 
     def text_batch(
@@ -228,8 +231,12 @@ class Split:
         """Text states of the movies of ``rows`` (or of the movies ``source`` maps them to)."""
         if self.texts is None:
             return None, None
-        movies = [movie_of(self.ids[row]) for row in rows]
-        return self.texts.batch([source[m] for m in movies] if source else movies)
+        keys = (
+            [self.text_ids[row] for row in rows]
+            if self.text_ids is not None
+            else [movie_of(self.ids[row]) for row in rows]
+        )
+        return self.texts.batch([source[m] for m in keys] if source else keys)
 
 
 def load_split(
@@ -322,12 +329,8 @@ def predict_condition(
 
 
 def recall_at_k(z_hat: torch.Tensor, z: torch.Tensor, k: int) -> float:
-    """Cross-film R@k on the given rows; a K-hypothesis prediction scores a candidate by its
-    best hypothesis (no oracle). Ties count against the true music."""
-    sims = torch.einsum("nkd,md->nkm", z_hat.view(len(z_hat), -1, z.shape[1]), z).amax(1)
-    true = sims.diagonal()
-    rank = (sims > true[:, None]).sum(1) + (sims == true[:, None]).sum(1) - 1
-    return float((rank < k).float().mean())
+    """Cross-film R@k for early stopping; ties use average rank."""
+    return _recall_at_k(z_hat, z, k)
 
 
 def fit(

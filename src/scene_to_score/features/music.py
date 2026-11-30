@@ -9,7 +9,7 @@ for row. Written to ``<features_dir>/music/clap/<split>_z.npy`` (float32, unit n
 
 import logging
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from itertools import groupby
 from pathlib import Path
 from typing import cast
@@ -22,7 +22,8 @@ from tqdm import tqdm
 from transformers import ClapFeatureExtractor, ClapModel
 
 from scene_to_score.audio import load_audio, resample
-from scene_to_score.data.ossl import Segment, subset
+from scene_to_score.data.external import SegmentLike
+from scene_to_score.data.ossl import subset
 from scene_to_score.features.cache import write_targets
 from scene_to_score.features.video import segments_of
 from scene_to_score.generation import audio_embedding
@@ -41,7 +42,7 @@ def load_audio_encoder(
     return model, extractor
 
 
-def segment_waves(root: Path, segments: list[Segment], rate_out: int) -> list[np.ndarray]:
+def segment_waves(root: Path, segments: Sequence[SegmentLike], rate_out: int) -> list[np.ndarray]:
     """The audio of each segment of one clip, mono at ``rate_out``; the wav is decoded once."""
     path = segments[0].clip.audio_path(root)
     if not path.exists():
@@ -63,7 +64,7 @@ def extract(
     model: ClapModel,
     extractor: ClapFeatureExtractor,
     root: Path,
-    segments: Iterable[Segment],
+    segments: Iterable[SegmentLike],
     *,
     batch_size: int,
 ) -> tuple[list[str], np.ndarray, float]:
