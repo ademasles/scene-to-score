@@ -75,3 +75,13 @@ ablate-conditions fusion encoder *ARGS:
 # has tokens), so that the variants differ by the text alone.
 ablate-text fusion encoder *ARGS:
     set -e; for v in full noyear genres synopsis; do for s in 0 1 2; do uv run python -m scene_to_score.train fusion={{fusion}} video_encoder={{encoder}} text_variant=$v text_input=pooled seed=$s method={{fusion}}-{{encoder}}-$v-pooled {{ARGS}}; done; done
+
+# C3: score every prediction file (mean ± std over seeds), e.g. `just evaluate` on val, and
+# `just evaluate split=test confirm_test=true` once at the end; writes outputs/eval/<split>.md
+evaluate *ARGS:
+    uv run python -m scene_to_score.evaluate {{ARGS}}
+
+# C3: reference predictions without training (mean music, nearest training video), e.g.
+# `just baselines video_encoder=vjepa2-large`
+baselines *ARGS:
+    uv run python -m scene_to_score.evaluate mode=baselines {{ARGS}}

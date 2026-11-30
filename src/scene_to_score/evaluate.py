@@ -1,0 +1,245 @@
+"""C3: common evaluation of every prediction file (format 1.5), and the reference predictions.
+
+Run with ``just evaluate`` (validation) or ``just evaluate split=test confirm_test=true`` once,
+at the end. Every ``<preds_dir>/<method>/seed<k>/<split>_<condition>.npz`` is scored against the
+real CLAP music vectors, on the middle segment of each clip (the rule of training), with every
+other clip as a candidate and ties counted against the true music:
+
+- ``r@1``, ``r@5``, ``r@10`` and ``chance@10`` (= 10 / number of clips);
+- ``median_rank`` and ``mrr`` (mean reciprocal rank);
+- ``r@10_film``: R@10 averaged per film first, so a film with many clips does not dominate;
+- collapse: ``pred_pairwise_cos`` against ``target_pairwise_cos`` (mean cosine between two
+  different clips). A prediction that collapses to the mean music has a pairwise cosine near 1;
+  ``cos_to_target`` is the mean cosine between a prediction and its own music.
+
+Seeds are averaged (mean ± sample standard deviation) per method and condition, and the table
+is written to ``<out_dir>/<split>.md`` with every file's scores in ``<split>.json``.
+
+``just baselines`` writes two references without training, in the same format:
+``baseline-mean`` (the mean training music for every clip: what a collapsed model predicts) and
+``baseline-nn-<encoder>`` (the music of the nearest training segment in video-feature space).
+"""
+
+import json
+import logging
+import re
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import hydra
+import numpy as np
+import torch
+from omegaconf import DictConfig
+
+from scene_to_score.features.cache import read_features, read_targets
+from scene_to_score.late import load_targets, normalise
+from scene_to_score.predictions import (
+    SPLITS,
+    Predictions,
+    load_predictions,
+    prediction_path,
+    save_predictions,
+)
+from scene_to_score.train import evaluation_rows, movie_of, val_movies
+
+log = logging.getLogger(__name__)
+
+KS = (1, 5, 10)
+_FILE = re.compile(r"(?P<split>val|test)_(?P<condition>[a-z0-9][a-z0-9_-]*)\.npz")
+
+
+def ranks(z_hat: np.ndarray, z: np.ndarray, chunk: int = 1024) -> np.ndarray:
+    """1-based rank of each row's own target among all ``z`` (ties count against it).
+
+    ``z_hat`` is (N, d) or (N, K, d): a K-hypothesis prediction scores a candidate by its best
+    hypothesis, as in training.
+    """
+    n = z.shape[0]
+    if z_hat.shape[0] != n:
+        raise ValueError(f"{z_hat.shape[0]} predictions but {n} targets")
+    pred = torch.from_numpy(np.ascontiguousarray(z_hat, dtype=np.float32)).view(n, -1, z.shape[1])
+    targets = torch.from_numpy(np.ascontiguousarray(z, dtype=np.float32))
+    out = []
+    for start in range(0, n, chunk):
+        sims = torch.einsum("nkd,md->nkm", pred[start : start + chunk], targets).amax(1)
+        own = sims[torch.arange(sims.shape[0]), torch.arange(start, start + sims.shape[0])]
+        out.append((sims >= own[:, None]).sum(1))  # >= counts ties against, and itself once
+    return torch.cat(out).numpy()
+
+
+def pairwise_cos(z: np.ndarray) -> float:
+    """Mean cosine between two different rows of unit vectors: (|sum|^2 - n) / (n (n - 1))."""
+    n = z.shape[0]
+    if n < 2:
+        return float("nan")
+    total = z.astype(np.float64).sum(axis=0)
+    return float((total @ total - n) / (n * (n - 1)))
+
+
+def scores(ids: Sequence[str], z_hat: np.ndarray, z: np.ndarray) -> dict[str, float]:
+    """Every metric of one prediction file, on the middle segment of each clip."""
+    rows = evaluation_rows(ids)
+    rank = ranks(z_hat[rows], z[rows])
+    n = len(rows)
+    out: dict[str, float] = {f"r@{k}": float((rank <= k).mean()) for k in KS}
+    out["chance@10"] = min(1.0, 10 / n)
+    out["median_rank"] = float(np.median(rank))
+    out["mrr"] = float((1.0 / rank).mean())
+    films: dict[str, list[bool]] = {}
+    for row, r in zip(rows, rank, strict=True):
+        films.setdefault(movie_of(ids[int(row)]), []).append(bool(r <= 10))
+    out["r@10_film"] = float(np.mean([np.mean(hits) for hits in films.values()]))
+    first = z_hat[rows] if z_hat.ndim == 2 else z_hat[rows, 0]
+    out["pred_pairwise_cos"] = pairwise_cos(first)
+    out["target_pairwise_cos"] = pairwise_cos(z[rows])
+    out["cos_to_target"] = float((first * z[rows]).sum(axis=1).mean())
+    out["n_clips"] = float(n)
+    out["n_films"] = float(len(films))
+    return out
+
+
+def prediction_files(preds_dir: Path, split: str, methods: Sequence[str] | None) -> list[Path]:
+    """``<method>/seed<k>/<split>_<condition>.npz`` files, sorted, for the methods asked."""
+    files = []
+    for path in sorted(preds_dir.glob(f"*/seed*/{split}_*.npz")):
+        match = _FILE.fullmatch(path.name)
+        if match and (methods is None or path.parent.parent.name in methods):
+            files.append(path)
+    return files
+
+
+def aggregate(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Mean and sample standard deviation over seeds, per method and condition."""
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault((row["method"], row["condition"]), []).append(row)
+    table = []
+    for (method, condition), members in groups.items():
+        entry: dict[str, Any] = {"method": method, "condition": condition, "seeds": len(members)}
+        for key, value in members[0].items():
+            if isinstance(value, float):
+                values = np.array([m[key] for m in members], dtype=np.float64)
+                entry[key] = float(values.mean())
+                entry[f"{key}_std"] = float(values.std(ddof=1)) if len(values) > 1 else 0.0
+        table.append(entry)
+    return sorted(table, key=lambda e: -e["r@10"])
+
+
+def markdown(table: list[dict[str, Any]], split: str) -> str:
+    def pm(entry: dict[str, Any], key: str, digits: int = 4) -> str:
+        if entry["seeds"] == 1:
+            return f"{entry[key]:.{digits}f}"
+        return f"{entry[key]:.{digits}f} ± {entry[f'{key}_std']:.{digits}f}"
+
+    lines = [
+        f"# Evaluation on {split}",
+        "",
+        "Middle segment of each clip, every other clip a candidate, ties against the true "
+        "music. Mean ± standard deviation over seeds.",
+        "",
+        "| Method | Condition | Seeds | R@1 | R@10 | R@10 per film | Chance@10 | Median rank "
+        "| MRR | Pred. pairwise cos | Target pairwise cos |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for e in table:
+        lines.append(
+            f"| {e['method']} | {e['condition']} | {e['seeds']} | {pm(e, 'r@1')} "
+            f"| {pm(e, 'r@10')} | {pm(e, 'r@10_film')} | {e['chance@10']:.4f} "
+            f"| {pm(e, 'median_rank', 0)} | {pm(e, 'mrr')} | {pm(e, 'pred_pairwise_cos', 3)} "
+            f"| {e['target_pairwise_cos']:.3f} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def evaluate(
+    preds_dir: Path,
+    features_dir: Path,
+    split: str,
+    methods: Sequence[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Scores of every file, then the table over seeds."""
+    if split not in SPLITS:
+        raise ValueError(f"split must be one of {SPLITS}, got {split!r}")
+    rows = []
+    for path in prediction_files(preds_dir, split, methods):
+        pred = load_predictions(path)
+        z = load_targets(features_dir, split, pred.segment_ids)
+        match = _FILE.fullmatch(path.name)
+        assert match is not None
+        row: dict[str, Any] = {
+            "method": path.parent.parent.name,
+            "seed": int(path.parent.name.removeprefix("seed")),
+            "condition": match["condition"],
+        }
+        row |= scores(pred.segment_ids, pred.z_hat, z)
+        rows.append(row)
+        log.info("%s: R@10 %.4f", path, row["r@10"])
+    if not rows:
+        raise FileNotFoundError(f"no {split} predictions under {preds_dir}")
+    return rows, aggregate(rows)
+
+
+def split_ids(
+    features_dir: Path, video_encoder: str, split: str, held_out: set[str]
+) -> tuple[list[str], np.ndarray]:
+    """Segment ids and pooled video features of a split (val = held-out films of train)."""
+    cached = "train" if split in ("val", "fit") else split
+    features = read_features(features_dir / "video" / video_encoder, cached, mmap=False)
+    target_ids = set(read_targets(features_dir / "music" / "clap", cached)[0])
+    keep = [
+        i
+        for i, s in enumerate(features.ids)
+        if s in target_ids and (split == "test" or (movie_of(s) in held_out) == (split == "val"))
+    ]
+    pooled = normalise(np.asarray(features.pooled, dtype=np.float32)[keep])
+    return [features.ids[i] for i in keep], pooled
+
+
+def write_baselines(
+    preds_dir: Path,
+    features_dir: Path,
+    video_encoder: str,
+    val_movies_file: Path,
+    splits: Sequence[str] = SPLITS,
+) -> None:
+    """``baseline-mean`` and ``baseline-nn-<encoder>`` predictions, fitted on train minus val."""
+    train_ids = read_targets(features_dir / "music" / "clap", "train")[0]
+    held_out = val_movies(val_movies_file, [movie_of(s) for s in train_ids])
+    fit_ids, fit_video = split_ids(features_dir, video_encoder, "fit", held_out)
+    fit_z = load_targets(features_dir, "train", fit_ids)
+    mean = normalise(fit_z.mean(axis=0, keepdims=True))
+    for split in splits:
+        ids, video = split_ids(features_dir, video_encoder, split, held_out)
+        constant = np.repeat(mean, len(ids), axis=0)
+        path = prediction_path(preds_dir, "baseline-mean", 0, split, "none")
+        save_predictions(path, Predictions(ids, constant))
+        nearest = np.concatenate(
+            [(video[i : i + 1024] @ fit_video.T).argmax(1) for i in range(0, len(ids), 1024)]
+        )
+        method = f"baseline-nn-{video_encoder}"
+        path = prediction_path(preds_dir, method, 0, split, "video_only")
+        save_predictions(path, Predictions(ids, fit_z[nearest]))
+        log.info("%s: %d segments, baselines written", split, len(ids))
+
+
+@hydra.main(version_base=None, config_path="../../configs", config_name="evaluate")
+def main(cfg: DictConfig) -> None:
+    preds_dir, features_dir = Path(cfg.preds_dir), Path(cfg.paths.features_dir)
+    if cfg.mode == "baselines":
+        write_baselines(preds_dir, features_dir, cfg.video_encoder, Path(cfg.val_movies_file))
+        return
+    if cfg.split == "test" and not cfg.confirm_test:
+        raise ValueError("the test set is scored once, at the end: add confirm_test=true")
+    methods = None if cfg.methods is None else list(cfg.methods)
+    rows, table = evaluate(preds_dir, features_dir, cfg.split, methods)
+    out = Path(cfg.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"{cfg.split}.md").write_text(markdown(table, cfg.split))
+    report = {"files": rows, "table": table}
+    (out / f"{cfg.split}.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(markdown(table, cfg.split))
+
+
+if __name__ == "__main__":
+    main()
