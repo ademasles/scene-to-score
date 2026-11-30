@@ -32,6 +32,7 @@ from torch import nn
 from tqdm import tqdm
 from transformers import VJEPA2Model
 
+from scene_to_score.data.external import SegmentLike
 from scene_to_score.data.ossl import Clip, Segment, segment_clip, subset
 from scene_to_score.features.cache import Features, write_features
 from scene_to_score.seed import pick_device
@@ -58,7 +59,7 @@ ENCODERS = {
 }
 
 
-def frame_times(segment: Segment, n_frames: int) -> list[float]:
+def frame_times(segment: SegmentLike, n_frames: int) -> list[float]:
     """Clip-relative times (s) of the ``n_frames`` frames of a segment, at bin centres."""
     step = (segment.end_s - segment.start_s) / n_frames
     return [segment.start_s + (i + 0.5) * step for i in range(n_frames)]
@@ -164,7 +165,7 @@ def load_encoder(name: str, device: torch.device, half: bool = True) -> VideoEnc
 def extract(
     encoder: VideoEncoder,
     root: Path,
-    segments: Iterable[Segment],
+    segments: Iterable[SegmentLike],
     *,
     n_frames: int,
     batch_size: int,

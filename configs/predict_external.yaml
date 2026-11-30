@@ -1,0 +1,21 @@
+# C4: run the selected OSSL-v2 checkpoints on an external feature cache.
+defaults:
+  - paths: default
+  - _self_
+
+dataset: v2m-bench
+features_dir: ${paths.features_dir}/${dataset}
+checkpoint_dir: outputs/ckpt
+preds_dir: outputs/preds/${dataset}
+out_dir: outputs/eval/${dataset}
+methods: []
+seeds: [0, 1, 2]
+video_encoder: vjepa2-large
+text_variant: full
+split: test
+batch_size: 128
+device: auto
+
+hydra:
+  run:
+    dir: outputs/predict-external/${dataset}/${now:%Y-%m-%d}/${now:%H-%M-%S}

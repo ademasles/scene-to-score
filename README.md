@@ -78,6 +78,45 @@ directly, for example `uv run pytest`.
 - Hugging Face rate-limits anonymous downloads; `hf auth login` lifts that limit. The token stays
   out of the repository.
 
+## Out-of-domain evaluation (C4)
+
+External media is not downloaded automatically or committed. Prepare a CSV manifest at
+`data/<dataset>/manifest.csv` with columns `scene_id,movie_id,video_path,text`; optional columns
+are `audio_path,title,start_s`. Media paths are relative to the dataset root. An empty
+`audio_path` uses the video's own audio stream. `text` is the provided scene text, and `start_s`
+can pin the shared 10-second video/audio window; otherwise the centred window is used. Every
+scene must have at least 10 seconds of both video and audio.
+
+Audit before extraction. It reports total unique media size, stream metadata and a decoded
+one-second audio RMS/peak probe; listen to representative clips to verify the audio is music
+rather than speech or silence.
+
+```bash
+# Optional pilot to inspect sample audio and estimate storage before full acquisition
+just audit-external max_scenes=100
+
+# Full V2M-Bench: do not set max_scenes for extraction or the final table
+just audit-external                         # all V2M-Bench rows; never subset
+just extract-external
+
+# Condensed Movies: deterministically take 100 scenes after excluding Star Wars
+just audit-external dataset=condensed-movies \
+  root=data/condensed-movies manifest=data/condensed-movies/manifest.csv \
+  max_scenes=100 'exclude_titles=["Star Wars"]'
+just extract-external dataset=condensed-movies \
+  root=data/condensed-movies manifest=data/condensed-movies/manifest.csv \
+  max_scenes=100 'exclude_titles=["Star Wars"]'
+
+# Apply the OSSL-v2 checkpoints and write the regular retrieval table
+just predict-external dataset=v2m-bench \
+  methods='[early-vjepa2-large-full,cross_attn-vjepa2-large-full]' video_encoder=vjepa2-large
+```
+
+`predict-external` requires the matching OSSL-v2 checkpoints in `outputs/ckpt/<method>/seed<k>.pt`.
+The generated caches, predictions and reports live under `data/features/<dataset>/` and
+`outputs/`; none are added to git. For Condensed Movies, use a manifest whose `title` column
+contains the source movie titles so the Star Wars exclusion is auditable.
+
 ## Conventions
 
 - Dependencies: `uv add <package>`, dev tools: `uv add --dev <package>`. Never `pip install`.

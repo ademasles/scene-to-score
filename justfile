@@ -85,3 +85,15 @@ evaluate *ARGS:
 # `just baselines video_encoder=vjepa2-large text_variant=full`
 baselines *ARGS:
     uv run python -m scene_to_score.evaluate mode=baselines {{ARGS}}
+
+# C4: audit local external media before feature extraction; input is a manifest CSV.
+audit-external *ARGS:
+    uv run python -m scene_to_score.features.external mode=audit {{ARGS}}
+
+# C4: extract music targets, video tokens and text features for every scene in the manifest.
+extract-external *ARGS:
+    uv run python -m scene_to_score.features.external mode=extract {{ARGS}}
+
+# C4: predict on the external cache and write the same retrieval table as C3.
+predict-external *ARGS:
+    uv run python -m scene_to_score.predict_external {{ARGS}}

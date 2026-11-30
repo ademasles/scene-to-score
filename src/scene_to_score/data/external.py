@@ -1,0 +1,259 @@
+"""Manifest-backed scenes for C4 out-of-domain evaluation."""
+
+import csv
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+import av
+import numpy as np
+
+
+class ClipPaths(Protocol):
+    @property
+    def clip_id(self) -> str: ...
+
+    def video_path(self, root: Path) -> Path: ...
+
+    def audio_path(self, root: Path) -> Path: ...
+
+
+class SegmentLike(Protocol):
+    @property
+    def clip(self) -> ClipPaths: ...
+
+    @property
+    def start_s(self) -> float: ...
+
+    @property
+    def end_s(self) -> float: ...
+
+    @property
+    def segment_id(self) -> str: ...
+
+
+@dataclass(frozen=True)
+class ExternalScene:
+    scene_id: str
+    movie_id: str
+    title: str
+    text: str
+    video: Path
+    audio: Path
+    clip_id: str
+    start_s: float | None = None
+
+
+@dataclass(frozen=True)
+class ExternalClip(ClipPaths):
+    _clip_id: str
+    video: Path
+    audio: Path
+
+    @property
+    def clip_id(self) -> str:
+        return self._clip_id
+
+    def video_path(self, root: Path) -> Path:
+        return self.video
+
+    def audio_path(self, root: Path) -> Path:
+        return self.audio
+
+
+@dataclass(frozen=True)
+class ExternalSegment(SegmentLike):
+    _clip: ExternalClip
+    _start_s: float
+    _end_s: float
+
+    @property
+    def clip(self) -> ExternalClip:
+        return self._clip
+
+    @property
+    def start_s(self) -> float:
+        return self._start_s
+
+    @property
+    def end_s(self) -> float:
+        return self._end_s
+
+    @property
+    def segment_id(self) -> str:
+        return f"{self.clip.clip_id}@{round(self.start_s * 100)}"
+
+
+_SLUG = re.compile(r"[^A-Za-z0-9-]+")
+
+
+def _slug(value: str, field: str, path: Path) -> str:
+    slug = _SLUG.sub("-", value.strip()).strip("-")
+    if not slug:
+        raise ValueError(f"{path}: {field} {value!r} cannot form a safe id")
+    return slug
+
+
+def read_manifest(
+    path: Path,
+    root: Path,
+    *,
+    dataset: str,
+    max_scenes: int | None = None,
+    exclude_titles: tuple[str, ...] = (),
+) -> list[ExternalScene]:
+    """Read ``scene_id,movie_id,video_path,audio_path,text,title,start_s`` rows.
+
+    ``audio_path`` may be empty when the video itself carries the music track. Relative paths
+    are resolved from ``root``. A missing ``start_s`` selects the centred segment at extraction.
+    """
+    if max_scenes is not None and max_scenes < 1:
+        raise ValueError(f"max_scenes must be positive or None, got {max_scenes}")
+    root = root.resolve()
+    with path.open(newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
+        fields = set(reader.fieldnames or [])
+        required = {"scene_id", "movie_id", "video_path", "text"}
+        missing = sorted(required - fields)
+        if missing:
+            raise KeyError(f"{path}: missing columns {missing}")
+        if exclude_titles and "title" not in fields:
+            raise KeyError(f"{path}: title is required to exclude {exclude_titles}")
+        rows = list(reader)
+
+    excluded = tuple(value.casefold() for value in exclude_titles)
+    scenes: list[ExternalScene] = []
+    seen: set[str] = set()
+    prefix = _slug(dataset, "dataset", path)
+    for row in rows:
+        scene_id = (row.get("scene_id") or "").strip()
+        movie_id = (row.get("movie_id") or "").strip()
+        text = " ".join((row.get("text") or "").split())
+        title = " ".join((row.get("title") or "").split())
+        if not scene_id or not movie_id or not text:
+            raise ValueError(f"{path}: scene_id, movie_id, and text must be non-empty")
+        if any(term in f"{title} {movie_id}".casefold() for term in excluded):
+            continue
+
+        scene_slug = _slug(scene_id, "scene_id", path)
+        movie_slug = _slug(movie_id, "movie_id", path)
+        clip_id = f"{prefix}-{movie_slug}_{scene_slug}_0_1000"
+        if clip_id in seen:
+            raise ValueError(f"{path}: duplicate scene id after normalisation: {scene_id!r}")
+        seen.add(clip_id)
+
+        video_value = (row.get("video_path") or "").strip()
+        audio_value = (row.get("audio_path") or "").strip() or video_value
+        if not video_value:
+            raise ValueError(f"{path}: scene {scene_id!r} has no video_path")
+        video = (root / video_value).resolve()
+        audio = (root / audio_value).resolve()
+        raw_start = (row.get("start_s") or "").strip()
+        try:
+            start_s = None if not raw_start else float(raw_start)
+        except ValueError as exc:
+            raise ValueError(f"{path}: invalid start_s {raw_start!r} for {scene_id!r}") from exc
+        if start_s is not None and (not np.isfinite(start_s) or start_s < 0):
+            raise ValueError(f"{path}: start_s must be finite and non-negative for {scene_id!r}")
+        scenes.append(
+            ExternalScene(scene_id, movie_slug, title, text, video, audio, clip_id, start_s)
+        )
+
+    scenes.sort(key=lambda scene: scene.scene_id)
+    if not scenes:
+        raise ValueError(f"{path}: no scenes remain after filtering")
+    if max_scenes is not None:
+        if len(scenes) < max_scenes:
+            raise ValueError(f"{path}: requested {max_scenes} scenes but found {len(scenes)}")
+        scenes = scenes[:max_scenes]
+    for scene in scenes:
+        if not scene.video.is_file():
+            raise FileNotFoundError(
+                f"{path}: video for {scene.scene_id!r} does not exist: {scene.video}"
+            )
+        if not scene.audio.is_file():
+            raise FileNotFoundError(
+                f"{path}: audio for {scene.scene_id!r} does not exist: {scene.audio}"
+            )
+    return scenes
+
+
+def _duration(stream: Any, container: Any) -> float:
+    if stream.duration is not None and stream.time_base is not None:
+        return float(stream.duration * stream.time_base)
+    if container.duration is not None:
+        return float(container.duration / av.time_base)
+    raise ValueError(f"{container.name}: cannot determine stream duration")
+
+
+def media_info(path: Path, *, probe_seconds: float = 1.0) -> dict[str, float | int | str]:
+    """Inspect audio stream metadata and decode a short sample to expose silent/bad tracks."""
+    size = path.stat().st_size
+    with av.open(str(path)) as container:
+        if not container.streams.audio:
+            raise ValueError(f"{path}: no audio stream")
+        stream = container.streams.audio[0]
+        rate = int(stream.rate or stream.codec_context.sample_rate or 0)
+        channels = int(stream.codec_context.channels or 0)
+        duration = _duration(stream, container)
+        if rate <= 0 or duration <= 0:
+            raise ValueError(f"{path}: invalid audio metadata (rate={rate}, duration={duration})")
+        limit = max(1, round(probe_seconds * rate))
+        total = 0
+        square_sum = 0.0
+        peak = 0.0
+        for frame in container.decode(stream):
+            raw = frame.to_ndarray()
+            values = raw.astype(np.float32)
+            if raw.dtype == np.dtype(np.int16):
+                values /= 32768
+            elif raw.dtype == np.dtype(np.int32):
+                values /= 2_147_483_648
+            elif raw.dtype == np.dtype(np.uint8):
+                values = values / 127.5 - 1.0
+            values = values.reshape(-1)
+            remaining = limit - total
+            if remaining <= 0:
+                break
+            values = values[:remaining]
+            if not np.isfinite(values).all():
+                raise ValueError(f"{path}: non-finite audio samples")
+            square_sum += float(np.square(values, dtype=np.float64).sum())
+            peak = max(peak, float(np.abs(values).max(initial=0.0)))
+            total += len(values)
+        if total == 0:
+            raise ValueError(f"{path}: audio stream could not be decoded")
+        return {
+            "path": str(path),
+            "bytes": size,
+            "duration_s": duration,
+            "sample_rate": rate,
+            "channels": channels,
+            "probe_seconds": total / rate,
+            "probe_rms": float(np.sqrt(square_sum / total)),
+            "probe_peak": peak,
+        }
+
+
+def make_segments(scenes: list[ExternalScene], segment_s: float) -> list[ExternalSegment]:
+    """Create one centred or explicitly-offset segment per scene, with no dataset subsampling."""
+    if segment_s <= 0:
+        raise ValueError(f"segment_s must be positive, got {segment_s}")
+    segments = []
+    for scene in scenes:
+        with av.open(str(scene.video)) as container:
+            if not container.streams.video:
+                raise ValueError(f"{scene.video}: no video stream")
+            video_duration = _duration(container.streams.video[0], container)
+        audio = media_info(scene.audio)
+        available = min(video_duration, float(audio["duration_s"]))
+        start = scene.start_s if scene.start_s is not None else (available - segment_s) / 2
+        if start < 0 or start + segment_s > available + 1e-6:
+            raise ValueError(
+                f"{scene.scene_id}: {segment_s:g}s window at {start:g}s exceeds "
+                f"the paired media duration {available:g}s"
+            )
+        clip = ExternalClip(scene.clip_id, scene.video, scene.audio)
+        segments.append(ExternalSegment(clip, start, start + segment_s))
+    return segments
