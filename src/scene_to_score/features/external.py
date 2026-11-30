@@ -14,7 +14,13 @@ import transformers
 from omegaconf import DictConfig
 from tqdm import tqdm
 
-from scene_to_score.data.external import ExternalScene, make_segments, media_info, read_manifest
+from scene_to_score.data.external import (
+    ExternalScene,
+    make_segments,
+    media_info,
+    read_manifest,
+    window,
+)
 from scene_to_score.features.cache import git_commit, write_features, write_targets
 from scene_to_score.features.music import extract as extract_music
 from scene_to_score.features.music import load_audio_encoder
@@ -42,42 +48,24 @@ def _scenes(cfg: DictConfig) -> list[ExternalScene]:
 
 
 def audit(scenes: list[ExternalScene], segment_s: float) -> dict[str, Any]:
-    """Check media streams, sizes, durations, and a decoded audio sample before extraction."""
+    """Check media streams, sizes, durations and a decoded audio sample before extraction.
+
+    A scene that cannot hold a segment is listed under ``skipped`` with its reason; the
+    extraction skips it the same way.
+    """
     records = []
+    skipped: dict[str, str] = {}
     seen_paths: set[Path] = set()
     total_bytes = 0
     for scene in scenes:
+        start, reason = window(scene, segment_s)
+        if start is None:
+            skipped[scene.scene_id] = reason or "unknown"
+            continue
         audio = media_info(scene.audio)
         with av.open(str(scene.video)) as container:
-            if not container.streams.video:
-                raise ValueError(f"{scene.video}: no video stream")
             video_stream = container.streams.video[0]
-            video_duration = (
-                float(video_stream.duration * video_stream.time_base)
-                if video_stream.duration is not None and video_stream.time_base is not None
-                else (
-                    float(container.duration / av.time_base)
-                    if container.duration is not None
-                    else 0.0
-                )
-            )
             width, height = video_stream.width, video_stream.height
-        if (
-            not np.isfinite(video_duration)
-            or video_duration < segment_s
-            or float(audio["duration_s"]) < segment_s
-        ):
-            raise ValueError(
-                f"{scene.scene_id}: media shorter than {segment_s:g}s "
-                f"(video={video_duration:g}s, audio={audio['duration_s']}s)"
-            )
-        available = min(video_duration, float(audio["duration_s"]))
-        start = scene.start_s if scene.start_s is not None else (available - segment_s) / 2
-        if start < 0 or start + segment_s > available + 1e-6:
-            raise ValueError(
-                f"{scene.scene_id}: {segment_s:g}s window at {start:g}s exceeds "
-                f"the paired media duration {available:g}s"
-            )
         for path in (scene.video, scene.audio):
             if path not in seen_paths:
                 total_bytes += path.stat().st_size
@@ -88,19 +76,21 @@ def audit(scenes: list[ExternalScene], segment_s: float) -> dict[str, Any]:
                 "movie_id": scene.movie_id,
                 "video_path": str(scene.video),
                 "video_bytes": scene.video.stat().st_size,
-                "video_duration_s": video_duration,
                 "video_width": width,
                 "video_height": height,
+                "start_s": start,
                 "audio": audio,
                 "audio_is_silent_probe": float(audio["probe_rms"]) < 1e-5,
             }
         )
     return {
-        "n_scenes": len(scenes),
-        "n_movies": len({scene.movie_id for scene in scenes}),
+        "n_scenes": len(records),
+        "n_skipped": len(skipped),
+        "n_movies": len({row["movie_id"] for row in records}),
         "total_unique_media_bytes": total_bytes,
         "total_unique_media_gib": total_bytes / 1024**3,
         "segment_s": segment_s,
+        "skipped": skipped,
         "scenes": records,
     }
 
@@ -110,7 +100,9 @@ def _extract(cfg: DictConfig, scenes: list[ExternalScene]) -> None:
     device = pick_device(cfg.device)
     if device.type == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA is not available; pass device=cpu to extract on the CPU anyway")
-    segments = make_segments(scenes, float(cfg.segment_s))
+    segments, scenes, skipped = make_segments(scenes, float(cfg.segment_s))
+    if skipped:
+        log.warning("%d scenes skipped (too short or unreadable): %s", len(skipped), skipped)
     features_dir = Path(cfg.features_dir)
     split = str(cfg.split_name)
 
@@ -166,8 +158,16 @@ def _extract(cfg: DictConfig, scenes: list[ExternalScene]) -> None:
             "sampling_rate": audio_extractor.sampling_rate,
             "segment_s": cfg.segment_s,
             "external_dataset": cfg.dataset,
+            # What the target encodes: "mix" = the full soundtrack (dialogue and effects
+            # included), unlike OSSL-v2 whose targets are music tracks.
+            "target_audio": cfg.target_audio,
         },
-        split_info={"seconds_per_scene": audio_seconds, "device": str(device), "complete": True},
+        split_info={
+            "seconds_per_scene": audio_seconds,
+            "device": str(device),
+            "complete": True,
+            "skipped_scenes": skipped,
+        },
     )
     del music_model, audio_extractor
     if device.type == "cuda":
@@ -248,7 +248,9 @@ def main(cfg: DictConfig) -> None:
     scenes = _scenes(cfg)
     if cfg.mode == "audit":
         report = audit(scenes, float(cfg.segment_s))
-        audio_rms = [float(row["audio"]["probe_rms"]) for row in report["scenes"]]
+        if report["skipped"]:
+            log.warning("%d scenes cannot be used: %s", report["n_skipped"], report["skipped"])
+        audio_rms = [float(row["audio"]["probe_rms"]) for row in report["scenes"]] or [0.0]
         out = Path(cfg.audit_dir)
         out.mkdir(parents=True, exist_ok=True)
         path = out / f"{cfg.dataset}.json"

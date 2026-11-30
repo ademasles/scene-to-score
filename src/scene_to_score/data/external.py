@@ -1,6 +1,7 @@
 """Manifest-backed scenes for C4 out-of-domain evaluation."""
 
 import csv
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,6 +9,8 @@ from typing import Any, Protocol
 
 import av
 import numpy as np
+
+log = logging.getLogger(__name__)
 
 
 class ClipPaths(Protocol):
@@ -236,24 +239,44 @@ def media_info(path: Path, *, probe_seconds: float = 1.0) -> dict[str, float | i
         }
 
 
-def make_segments(scenes: list[ExternalScene], segment_s: float) -> list[ExternalSegment]:
-    """Create one centred or explicitly-offset segment per scene, with no dataset subsampling."""
+def window(scene: ExternalScene, segment_s: float) -> tuple[float | None, str | None]:
+    """Start of the scene's segment, or ``None`` and the reason it cannot hold one."""
+    with av.open(str(scene.video)) as container:
+        if not container.streams.video:
+            return None, "no video stream"
+        video_duration = _duration(container.streams.video[0], container)
+    try:
+        audio = media_info(scene.audio)
+    except ValueError as exc:
+        return None, str(exc)
+    available = min(video_duration, float(audio["duration_s"]))
+    start = scene.start_s if scene.start_s is not None else (available - segment_s) / 2
+    if not np.isfinite(available) or start < 0 or start + segment_s > available + 1e-6:
+        return None, f"{segment_s:g}s window at {start:g}s exceeds the media ({available:g}s)"
+    return start, None
+
+
+def make_segments(
+    scenes: list[ExternalScene], segment_s: float
+) -> tuple[list[ExternalSegment], list[ExternalScene], dict[str, str]]:
+    """One centred (or explicitly offset) segment per usable scene, with no subsampling.
+
+    A scene too short for a segment, or without a readable track, is skipped instead of
+    stopping the whole benchmark. Returns the segments, the scenes they come from (same order)
+    and ``scene_id -> reason`` for the skipped ones.
+    """
     if segment_s <= 0:
         raise ValueError(f"segment_s must be positive, got {segment_s}")
-    segments = []
+    segments, kept, skipped = [], [], {}
     for scene in scenes:
-        with av.open(str(scene.video)) as container:
-            if not container.streams.video:
-                raise ValueError(f"{scene.video}: no video stream")
-            video_duration = _duration(container.streams.video[0], container)
-        audio = media_info(scene.audio)
-        available = min(video_duration, float(audio["duration_s"]))
-        start = scene.start_s if scene.start_s is not None else (available - segment_s) / 2
-        if start < 0 or start + segment_s > available + 1e-6:
-            raise ValueError(
-                f"{scene.scene_id}: {segment_s:g}s window at {start:g}s exceeds "
-                f"the paired media duration {available:g}s"
-            )
+        start, reason = window(scene, segment_s)
+        if start is None:
+            skipped[scene.scene_id] = reason or "unknown"
+            log.warning("%s skipped: %s", scene.scene_id, reason)
+            continue
         clip = ExternalClip(scene.clip_id, scene.video, scene.audio)
         segments.append(ExternalSegment(clip, start, start + segment_s))
-    return segments
+        kept.append(scene)
+    if not segments:
+        raise ValueError(f"no scene can hold a {segment_s:g}s segment")
+    return segments, kept, skipped

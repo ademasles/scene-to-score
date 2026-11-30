@@ -1,4 +1,11 @@
-"""Apply OSSL-v2 checkpoints to an external feature cache and score its main table."""
+"""Apply OSSL-v2 checkpoints to an external feature cache and score its main table.
+
+The models learned from the film's metadata text (genres, year, synopsis), while an external
+manifest gives a description of the scene: a different input. So by default a fusion runs on
+its null text and is written under ``video_only``, like a video-only model. ``scene_text=true``
+also runs it on the scene descriptions, written under ``scene_text`` and to be read as a
+separate experiment. A text-only model has nothing to read here and is refused.
+"""
 
 import json
 import logging
@@ -10,17 +17,17 @@ import numpy as np
 import torch
 from omegaconf import DictConfig, OmegaConf
 
-from scene_to_score.evaluate import aggregate, evaluate, markdown
+from scene_to_score.evaluate import evaluate, markdown
 from scene_to_score.features.cache import read_features, read_targets
 from scene_to_score.predictions import Predictions, prediction_path, save_predictions
 from scene_to_score.seed import pick_device
 from scene_to_score.train import (
+    NULL_TEXT_FUSIONS,
     TEXT_FUSIONS,
     Split,
     TextBank,
     build,
     clip_of,
-    conditions_of,
     predict_condition,
 )
 
@@ -93,6 +100,7 @@ def predict_checkpoints(
     split_name: str = "test",
     device_name: str = "auto",
     batch_size: int = 128,
+    scene_text: bool = False,
 ) -> list[dict[str, Any]]:
     """Write predictions for every requested checkpoint, preserving its trained condition."""
     if split_name not in ("val", "test"):
@@ -110,6 +118,8 @@ def predict_checkpoints(
             cfg = OmegaConf.create(checkpoint["config"])
             if not isinstance(cfg, DictConfig):
                 raise TypeError(f"{path}: checkpoint config is not a mapping")
+            if cfg.fusion == "text_only":
+                raise ValueError(f"{path}: a text-only model cannot be scored on scene captions")
             if cfg.video_encoder != video_encoder:
                 raise ValueError(
                     f"{path}: trained with {cfg.video_encoder}, external cache uses {video_encoder}"
@@ -127,13 +137,18 @@ def predict_checkpoints(
                 None if text.texts is None else text.texts.d_text,
             ).to(device)
             model.load_state_dict(checkpoint["state_dict"])
-            conditions = conditions_of(cfg)
-            condition = conditions[0]
-            z_hat = predict_condition(model, text, device, batch_size, condition, cfg.fusion)
-            out = prediction_path(preds_dir, method, seed, split_name, condition)
-            save_predictions(out, Predictions(text.ids, z_hat.numpy().astype(np.float32)))
-            rows.append({"method": method, "seed": seed, "condition": condition, "path": str(out)})
-            log.info("%s seed %d: wrote %s", method, seed, out)
+            # (condition written, condition asked of the model)
+            runs = [("video_only", "video_only")]
+            if scene_text and cfg.fusion in NULL_TEXT_FUSIONS:
+                runs.append(("scene_text", "both"))
+            for written, asked in runs:
+                z_hat = predict_condition(model, text, device, batch_size, asked, cfg.fusion)
+                out = prediction_path(preds_dir, method, seed, split_name, written)
+                save_predictions(out, Predictions(text.ids, z_hat.numpy().astype(np.float32)))
+                rows.append(
+                    {"method": method, "seed": seed, "condition": written, "path": str(out)}
+                )
+                log.info("%s seed %d: wrote %s", method, seed, out)
             del model, text
             if device.type == "cuda":
                 torch.cuda.empty_cache()
@@ -157,15 +172,18 @@ def main(cfg: DictConfig) -> None:
         split_name=str(cfg.split),
         device_name=str(cfg.device),
         batch_size=int(cfg.batch_size),
+        scene_text=bool(cfg.scene_text),
     )
     rows, table = evaluate(preds_dir, features_dir, str(cfg.split), methods)
     out = Path(cfg.out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    (out / f"{cfg.split}.md").write_text(markdown(aggregate(rows), str(cfg.dataset)))
+    meta = json.loads((features_dir / "music" / "clap" / "meta.json").read_text())
+    title = f"{cfg.dataset} (targets: {meta.get('target_audio', 'unknown')} audio)"
+    (out / f"{cfg.split}.md").write_text(markdown(table, title))
     (out / f"{cfg.split}.json").write_text(
         json.dumps({"predictions": prediction_rows, "files": rows, "table": table}, indent=2) + "\n"
     )
-    print(markdown(aggregate(rows), str(cfg.dataset)))
+    print(markdown(table, title))
 
 
 if __name__ == "__main__":

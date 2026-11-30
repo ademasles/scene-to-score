@@ -15,6 +15,9 @@ split_name: test
 max_scenes: null
 exclude_titles: []
 segment_s: 10.0
+# What the music targets encode: mix (full soundtrack: dialogue and effects included, e.g.
+# Condensed Movies) or music (a music-only track, as in OSSL-v2). Written to the cache meta.
+target_audio: mix
 video_encoder: vjepa2-large
 n_frames: 16
 video_batch_size: 8

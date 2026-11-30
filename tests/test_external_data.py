@@ -161,9 +161,14 @@ def test_external_scene_is_audited_and_cut_to_a_centered_window(tmp_path: Path) 
     scenes = read_manifest(manifest, tmp_path, dataset="v2m-bench")
 
     report = audit(scenes, segment_s=10.0)
-    (segment,) = make_segments(scenes, segment_s=10.0)
+    (segment,), kept, skipped = make_segments(scenes, segment_s=10.0)
 
-    assert report["n_scenes"] == 1
+    assert report["n_scenes"] == 1 and kept == scenes and not skipped
+    # A scene too short for the window is skipped, with its reason, instead of failing the run.
+    short = audit(scenes, segment_s=12.0)
+    assert short["n_scenes"] == 0 and "exceeds" in short["skipped"]["scene"]
+    with pytest.raises(ValueError, match="no scene"):
+        make_segments(scenes, segment_s=12.0)
     expected_size = video_path.stat().st_size + audio_path.stat().st_size
     assert report["total_unique_media_bytes"] == expected_size
     assert segment.start_s == pytest.approx(0.5)
@@ -214,3 +219,103 @@ def test_external_split_uses_each_scene_caption_even_within_one_movie(tmp_path: 
     assert subset_tokens is not None and subset_mask is not None
     torch.testing.assert_close(tokens[:, 0], torch.eye(2))
     torch.testing.assert_close(subset_tokens[0, 0], torch.tensor([0.0, 1.0]))
+
+
+def _external_cache(root: Path) -> None:
+    rng = np.random.default_rng(0)
+    ids = [f"v2m-film{i}_scene-{i}_0_1000@0" for i in range(4)]
+    z = rng.normal(size=(4, 512)).astype(np.float32)
+    z /= np.linalg.norm(z, axis=1, keepdims=True)
+    tokens = rng.normal(size=(4, 2, 8)).astype(np.float32)
+    features = Features(ids, tokens.mean(1), tokens, np.ones((4, 2), dtype=bool))
+    write_features(root / "video" / "tiny", "test", features, {"encoder": "tiny"})
+    write_targets(root / "music" / "clap", "test", ids, z, {"target_audio": "mix"})
+    text = rng.normal(size=(4, 3, 6)).astype(np.float32)
+    clips = [s.rsplit("@", 1)[0] for s in ids]
+    write_features(
+        root / "text" / "clap-full",
+        "movies",
+        Features(clips, text.mean(1), text, np.ones((4, 3), dtype=bool)),
+        {"encoder": "clap"},
+    )
+
+
+@pytest.mark.parametrize(
+    ("fusion", "scene_text", "conditions"),
+    [
+        ("video_only", True, {"video_only"}),
+        ("early", False, {"video_only"}),
+        ("early", True, {"video_only", "scene_text"}),
+    ],
+)
+def test_predict_checkpoints_uses_the_null_text_unless_asked(
+    tmp_path: Path, fusion: str, scene_text: bool, conditions: set[str]
+) -> None:
+    from omegaconf import OmegaConf
+
+    from scene_to_score.predict_external import predict_checkpoints
+    from scene_to_score.train import build
+
+    features = tmp_path / "features"
+    _external_cache(features)
+    cfg = {
+        "fusion": fusion,
+        "video_encoder": "tiny",
+        "text_input": "tokens",
+        "d_h": 16,
+        "hidden": 16,
+        "dropout": 0.0,
+        "fusion_dropout": 0.0,
+        "n_hypotheses": 1,
+    }
+    model = build(OmegaConf.create(cfg), 8, 6)
+    ckpt = tmp_path / "ckpt" / "m" / "seed0.pt"
+    ckpt.parent.mkdir(parents=True)
+    torch.save({"state_dict": model.state_dict(), "val_r10": 0.1, "config": cfg}, ckpt)
+    rows = predict_checkpoints(
+        features_dir=features,
+        checkpoint_dir=tmp_path / "ckpt",
+        preds_dir=tmp_path / "preds",
+        methods=["m"],
+        seeds=[0],
+        video_encoder="tiny",
+        text_variant="full",
+        device_name="cpu",
+        scene_text=scene_text,
+    )
+    assert {row["condition"] for row in rows} == conditions
+
+
+def test_predict_checkpoints_refuses_a_text_only_model(tmp_path: Path) -> None:
+    from omegaconf import OmegaConf
+
+    from scene_to_score.predict_external import predict_checkpoints
+    from scene_to_score.train import build
+
+    features = tmp_path / "features"
+    _external_cache(features)
+    cfg = {
+        "fusion": "text_only",
+        "video_encoder": "tiny",
+        "text_input": "tokens",
+        "d_h": 16,
+        "hidden": 16,
+        "dropout": 0.0,
+        "fusion_dropout": 0.0,
+        "n_hypotheses": 1,
+    }
+    ckpt = tmp_path / "ckpt" / "t" / "seed0.pt"
+    ckpt.parent.mkdir(parents=True)
+    state = build(OmegaConf.create(cfg), 8, 6).state_dict()
+    torch.save({"state_dict": state, "val_r10": 0.1, "config": cfg}, ckpt)
+    with pytest.raises(ValueError, match="text-only"):
+        predict_checkpoints(
+            features_dir=features,
+            checkpoint_dir=tmp_path / "ckpt",
+            preds_dir=tmp_path / "preds",
+            methods=["t"],
+            seeds=[0],
+            video_encoder="tiny",
+            text_variant="full",
+            device_name="cpu",
+        )
