@@ -29,6 +29,7 @@ from scene_to_score import fusion as fusion_lib
 from scene_to_score.features.cache import read_features, read_targets
 from scene_to_score.heads import Head
 from scene_to_score.losses import InfoNCE, cosine_loss
+from scene_to_score.metrics import recall_at_k as _recall_at_k
 from scene_to_score.predictions import Predictions, prediction_path, save_predictions
 from scene_to_score.seed import pick_device, seed_everything
 
@@ -322,12 +323,8 @@ def predict_condition(
 
 
 def recall_at_k(z_hat: torch.Tensor, z: torch.Tensor, k: int) -> float:
-    """Cross-film R@k on the given rows; a K-hypothesis prediction scores a candidate by its
-    best hypothesis (no oracle). Ties count against the true music."""
-    sims = torch.einsum("nkd,md->nkm", z_hat.view(len(z_hat), -1, z.shape[1]), z).amax(1)
-    true = sims.diagonal()
-    rank = (sims > true[:, None]).sum(1) + (sims == true[:, None]).sum(1) - 1
-    return float((rank < k).float().mean())
+    """Cross-film R@k for early stopping; ties use average rank."""
+    return _recall_at_k(z_hat, z, k)
 
 
 def fit(

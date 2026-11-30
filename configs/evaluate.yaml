@@ -1,7 +1,7 @@
 # C3: score every prediction file, or write the reference predictions (mode=baselines).
 #   just evaluate                              # validation, every method under preds_dir
 #   just evaluate split=test confirm_test=true # once, at the end
-#   just baselines video_encoder=vjepa2-large
+#   just baselines video_encoder=vjepa2-large text_variant=full
 defaults:
   - paths: default
   - _self_
@@ -14,6 +14,7 @@ preds_dir: outputs/preds
 out_dir: outputs/eval
 # baselines only
 video_encoder: vjepa2-large # features_dir/video/<video_encoder> for the nearest neighbour
+text_variant: full           # features_dir/text/clap-<text_variant> for the CLAP text baseline
 val_movies_file: splits/val_movies.txt
 
 hydra:

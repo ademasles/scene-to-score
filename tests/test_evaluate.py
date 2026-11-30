@@ -30,17 +30,24 @@ def unit(n: int, d: int = 16, seed: int = 0) -> np.ndarray:
 
 
 def test_ranks_perfect_ties_and_hypotheses() -> None:
-    z = unit(20)
-    np.testing.assert_array_equal(ranks(z, z), np.ones(20))
-    constant = np.repeat(z[:1], 20, axis=0)
-    assert ranks(constant, z)[0] == 1 and ranks(constant, z).max() == 20
-    # A tie with another candidate counts against the true music.
+    z = unit(1000, d=32)
+    np.testing.assert_array_equal(ranks(z, z), np.ones(len(z)))
+    constant = np.repeat(z[:1], len(z), axis=0)
+    constant_ranks = ranks(constant, z)
+    assert abs(np.median(constant_ranks) - (len(z) + 1) / 2) < len(z) * 0.05
+
+    z = z[:20].copy()
     twins = z.copy()
     twins[1] = twins[0]
-    assert ranks(twins, twins)[0] == 2
+    assert ranks(twins, twins)[0] == pytest.approx(1.5)
     # Two hypotheses: the right one is enough.
-    both = np.stack([unit(20, seed=1), z], axis=1)
+    both = np.stack([unit(20, d=32, seed=1), z], axis=1)
     np.testing.assert_array_equal(ranks(both, z), np.ones(20))
+
+    targets = np.eye(2, dtype=np.float32)
+    hypotheses = np.array([[[0.0, 1.0], [1.0, 0.0]], [[1.0, 0.0], [0.0, 1.0]]], dtype=np.float32)
+    np.testing.assert_allclose(ranks(hypotheses, targets), [1.5, 1.5])
+    np.testing.assert_allclose(ranks(hypotheses, targets, oracle=True), [1.0, 1.0])
 
 
 def test_pairwise_cos_of_identical_and_opposite_rows() -> None:
@@ -66,6 +73,27 @@ def test_scores_use_the_middle_segment_and_average_per_film() -> None:
     assert 0 < out["mrr"] <= 1
 
 
+def test_scores_separate_between_film_and_intra_film_candidates() -> None:
+    ids = ["0_0_0_10@0", "0_1_0_10@0", "1_0_0_10@0", "1_1_0_10@0"]
+    z = np.array(
+        [
+            [np.sqrt(3) / 2, 0.5],
+            [1.0, 0.0],
+            [0.5, np.sqrt(3) / 2],
+            [-1.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    z_hat = z.copy()
+    z_hat[0] = [1.0, 0.0]
+
+    out = scores(ids, z_hat, z)
+
+    assert out["r@1"] == 1.0
+    assert out["intra_r@1"] == pytest.approx(0.75)
+    assert out["r@10"] == out["intra_r@10"] == 1.0
+
+
 def test_aggregate_and_markdown() -> None:
     rows = [
         {"method": "a", "condition": "both", "seed": s, "r@10": r, "r@1": 0.0}
@@ -89,24 +117,45 @@ def _cache(root: Path, split: str, movies: range, rng: np.random.Generator) -> l
     return ids
 
 
+def _text_cache(root: Path, movies: range, rng: np.random.Generator) -> np.ndarray:
+    pooled = normalise(rng.normal(size=(len(movies), 512)))
+    write_features(
+        root / "text" / "clap-full",
+        "movies",
+        Features([str(movie) for movie in movies], pooled),
+        {"encoder": "clap-text"},
+    )
+    return pooled
+
+
 def test_baselines_then_evaluation(tmp_path: Path) -> None:
     rng = np.random.default_rng(0)
     features, preds = tmp_path / "features", tmp_path / "preds"
     _cache(features, "train", range(12), rng)
     _cache(features, "test", range(12, 15), rng)
+    text = _text_cache(features, range(15), rng)
     (tmp_path / "val.txt").write_text("0\n1\n")
     write_baselines(preds, features, "tiny", tmp_path / "val.txt")
 
+    random = load_predictions(prediction_path(preds, "baseline-random", 0, "val", "none"))
+    assert np.allclose(np.linalg.norm(random.z_hat, axis=1), 1.0)
     mean = load_predictions(prediction_path(preds, "baseline-mean", 0, "val", "none"))
     assert {i.split("_")[0] for i in mean.segment_ids} == {"0", "1"}
     assert np.allclose(mean.z_hat, mean.z_hat[0])
+    text_pred = load_predictions(prediction_path(preds, "baseline-text", 0, "val", "text_only"))
+    np.testing.assert_allclose(text_pred.z_hat[0], normalise(text[:1])[0], atol=2e-3)
     nn = load_predictions(prediction_path(preds, "baseline-nn-tiny", 0, "test", "video_only"))
     assert len(nn.segment_ids) == 3 * 2 * 3
 
     rows, table = evaluate(preds, features, "val")
     by_method = {e["method"]: e for e in table}
     assert by_method["baseline-mean"]["pred_pairwise_cos"] == pytest.approx(1.0)
-    assert set(by_method) == {"baseline-mean", "baseline-nn-tiny"}
+    assert set(by_method) == {
+        "baseline-random",
+        "baseline-mean",
+        "baseline-text",
+        "baseline-nn-tiny",
+    }
     assert "| baseline-mean | none | 1 |" in markdown(table, "val")
     assert all(row["n_clips"] == 4 for row in rows)
 

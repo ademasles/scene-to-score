@@ -1,12 +1,15 @@
-"""C3: common evaluation of every prediction file (format 1.5), and the reference predictions.
+"""C3: common evaluation of every prediction file (format 1.5), and reference predictions.
 
 Run with ``just evaluate`` (validation) or ``just evaluate split=test confirm_test=true`` once,
 at the end. Every ``<preds_dir>/<method>/seed<k>/<split>_<condition>.npz`` is scored against the
-real CLAP music vectors, on the middle segment of each clip (the rule of training), with every
-other clip as a candidate and ties counted against the true music:
+real CLAP music vectors, on the middle segment of each clip:
 
-- ``r@1``, ``r@5``, ``r@10`` and ``chance@10`` (= 10 / number of clips);
-- ``median_rank`` and ``mrr`` (mean reciprocal rank);
+- between-film candidates are the true clip and all clips from other films;
+- intra-film candidates are all clips from the query's film;
+- tied candidates receive their average rank;
+- ``r@1``, ``r@5``, ``r@10``, chance, median rank and MRR are reported for both protocols;
+- multi-hypothesis predictions use the maximum similarity per candidate (no oracle), and also
+  report the best rank from any one head (oracle);
 - ``r@10_film``: R@10 averaged per film first, so a film with many clips does not dominate;
 - ``r@10_lo`` and ``r@10_hi``: a 95 % bootstrap interval of R@10 that resamples films (the
   clips of a film are not independent), so it shows what another set of films could give;
@@ -17,9 +20,8 @@ other clip as a candidate and ties counted against the true music:
 Seeds are averaged (mean ± sample standard deviation) per method and condition, and the table
 is written to ``<out_dir>/<split>.md`` with every file's scores in ``<split>.json``.
 
-``just baselines`` writes two references without training, in the same format:
-``baseline-mean`` (the mean training music for every clip: what a collapsed model predicts) and
-``baseline-nn-<encoder>`` (the music of the nearest training segment in video-feature space).
+``just baselines`` writes random, mean-music, and untrained CLAP-text references as prediction
+``.npz`` files. It also writes the nearest-video reference used by the existing workflow.
 """
 
 import json
@@ -36,6 +38,7 @@ from omegaconf import DictConfig
 
 from scene_to_score.features.cache import read_features, read_targets
 from scene_to_score.late import load_targets, normalise
+from scene_to_score.metrics import retrieval_ranks
 from scene_to_score.predictions import (
     SPLITS,
     Predictions,
@@ -51,23 +54,34 @@ KS = (1, 5, 10)
 _FILE = re.compile(r"(?P<split>val|test)_(?P<condition>[a-z0-9][a-z0-9_-]*)\.npz")
 
 
-def ranks(z_hat: np.ndarray, z: np.ndarray, chunk: int = 1024) -> np.ndarray:
-    """1-based rank of each row's own target among all ``z`` (ties count against it).
-
-    ``z_hat`` is (N, d) or (N, K, d): a K-hypothesis prediction scores a candidate by its best
-    hypothesis, as in training.
-    """
+def ranks(
+    z_hat: np.ndarray,
+    z: np.ndarray,
+    chunk: int = 1024,
+    candidate_mask: np.ndarray | None = None,
+    *,
+    oracle: bool = False,
+) -> np.ndarray:
+    """1-based average-tie ranks; K heads use their maximum per candidate unless oracle."""
     n = z.shape[0]
     if z_hat.shape[0] != n:
         raise ValueError(f"{z_hat.shape[0]} predictions but {n} targets")
-    pred = torch.from_numpy(np.ascontiguousarray(z_hat, dtype=np.float32)).view(n, -1, z.shape[1])
+    pred = torch.from_numpy(np.ascontiguousarray(z_hat, dtype=np.float32))
     targets = torch.from_numpy(np.ascontiguousarray(z, dtype=np.float32))
-    out = []
-    for start in range(0, n, chunk):
-        sims = torch.einsum("nkd,md->nkm", pred[start : start + chunk], targets).amax(1)
-        own = sims[torch.arange(sims.shape[0]), torch.arange(start, start + sims.shape[0])]
-        out.append((sims >= own[:, None]).sum(1))  # >= counts ties against, and itself once
-    return torch.cat(out).numpy()
+    mask = (
+        None
+        if candidate_mask is None
+        else torch.from_numpy(np.ascontiguousarray(candidate_mask, dtype=bool))
+    )
+    return retrieval_ranks(
+        pred, targets, candidate_mask=mask, oracle=oracle, chunk_size=chunk
+    ).numpy()
+
+
+def _masked_ranks(
+    z_hat: np.ndarray, z: np.ndarray, candidate_mask: np.ndarray, *, oracle: bool = False
+) -> np.ndarray:
+    return ranks(z_hat, z, candidate_mask=candidate_mask, oracle=oracle)
 
 
 def pairwise_cos(z: np.ndarray) -> float:
@@ -97,24 +111,42 @@ def film_bootstrap(
 def scores(ids: Sequence[str], z_hat: np.ndarray, z: np.ndarray) -> dict[str, float]:
     """Every metric of one prediction file, on the middle segment of each clip."""
     rows = evaluation_rows(ids)
-    rank = ranks(z_hat[rows], z[rows])
+    predictions, targets = z_hat[rows], z[rows]
+    films = np.array([movie_of(ids[int(row)]) for row in rows])
     n = len(rows)
-    out: dict[str, float] = {f"r@{k}": float((rank <= k).mean()) for k in KS}
-    out["chance@10"] = min(1.0, 10 / n)
-    out["median_rank"] = float(np.median(rank))
-    out["mrr"] = float((1.0 / rank).mean())
-    films: dict[str, list[bool]] = {}
-    for row, r in zip(rows, rank, strict=True):
-        films.setdefault(movie_of(ids[int(row)]), []).append(bool(r <= 10))
-    out["r@10_film"] = float(np.mean([np.mean(hits) for hits in films.values()]))
-    clip_films = [movie_of(ids[int(row)]) for row in rows]
-    out["r@10_lo"], out["r@10_hi"] = film_bootstrap(clip_films, rank <= 10)
-    first = z_hat[rows] if z_hat.ndim == 2 else z_hat[rows, 0]
+    same_film = films[:, None] == films[None, :]
+    between_film = ~same_film
+    np.fill_diagonal(between_film, True)
+    between_rank = _masked_ranks(predictions, targets, between_film)
+    intra_rank = _masked_ranks(predictions, targets, same_film)
+
+    def add_rank_metrics(prefix: str, rank: np.ndarray, candidate_counts: np.ndarray) -> None:
+        for k in KS:
+            out[f"{prefix}r@{k}"] = float((rank <= k).mean())
+        out[f"{prefix}chance@10"] = float(np.minimum(1.0, 10.0 / candidate_counts).mean())
+        out[f"{prefix}median_rank"] = float(np.median(rank))
+        out[f"{prefix}mrr"] = float((1.0 / rank).mean())
+
+    out: dict[str, float] = {}
+    add_rank_metrics("", between_rank, between_film.sum(axis=1))
+    add_rank_metrics("intra_", intra_rank, same_film.sum(axis=1))
+    if z_hat.ndim == 3 and z_hat.shape[1] > 1:
+        oracle_rank = _masked_ranks(predictions, targets, between_film, oracle=True)
+        intra_oracle_rank = _masked_ranks(predictions, targets, same_film, oracle=True)
+        add_rank_metrics("oracle_", oracle_rank, between_film.sum(axis=1))
+        add_rank_metrics("intra_oracle_", intra_oracle_rank, same_film.sum(axis=1))
+
+    by_film: dict[str, list[bool]] = {}
+    for film, rank in zip(films, between_rank, strict=True):
+        by_film.setdefault(film, []).append(bool(rank <= 10))
+    out["r@10_film"] = float(np.mean([np.mean(hits) for hits in by_film.values()]))
+    out["r@10_lo"], out["r@10_hi"] = film_bootstrap(films.tolist(), between_rank <= 10)
+    first = predictions if z_hat.ndim == 2 else predictions[:, 0]
     out["pred_pairwise_cos"] = pairwise_cos(first)
-    out["target_pairwise_cos"] = pairwise_cos(z[rows])
-    out["cos_to_target"] = float((first * z[rows]).sum(axis=1).mean())
+    out["target_pairwise_cos"] = pairwise_cos(targets)
+    out["cos_to_target"] = float((first * targets).sum(axis=1).mean())
     out["n_clips"] = float(n)
-    out["n_films"] = float(len(films))
+    out["n_films"] = float(len(by_film))
     return out
 
 
@@ -147,6 +179,8 @@ def aggregate(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def markdown(table: list[dict[str, Any]], split: str) -> str:
     def pm(entry: dict[str, Any], key: str, digits: int = 4) -> str:
+        if key not in entry:
+            return "—"
         if entry["seeds"] == 1:
             return f"{entry[key]:.{digits}f}"
         return f"{entry[key]:.{digits}f} ± {entry[f'{key}_std']:.{digits}f}"
@@ -154,21 +188,30 @@ def markdown(table: list[dict[str, Any]], split: str) -> str:
     lines = [
         f"# Evaluation on {split}",
         "",
-        "Middle segment of each clip, every other clip a candidate, ties against the true "
-        "music. Mean ± standard deviation over seeds; in brackets, the 95 % interval of R@10 "
-        "when the films are resampled (averaged over seeds).",
+        "Middle segment of each clip; between-film candidates are the true clip plus clips from "
+        "other films, while intra-film candidates are clips from the same film. Ties use average "
+        "rank. Mean ± standard deviation over seeds; in brackets, the 95 % interval of "
+        "between-film R@10 when films are resampled.",
         "",
-        "| Method | Condition | Seeds | R@1 | R@10 | R@10 per film | Chance@10 | Median rank "
-        "| MRR | Pred. pairwise cos | Target pairwise cos |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Method | Condition | Seeds | Between R@1 | Between R@10 [95% CI] | Between median "
+        "| Between MRR | Intra R@1 | Intra R@10 | Intra median | Intra MRR | Oracle R@1 "
+        "| Oracle R@10 | Oracle median | Oracle MRR | R@10 per film |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for e in table:
+        interval = (
+            f" [{e['r@10_lo']:.3f}, {e['r@10_hi']:.3f}]"
+            if "r@10_lo" in e and "r@10_hi" in e
+            else ""
+        )
         lines.append(
             f"| {e['method']} | {e['condition']} | {e['seeds']} | {pm(e, 'r@1')} "
-            f"| {pm(e, 'r@10')} [{e['r@10_lo']:.3f}, {e['r@10_hi']:.3f}] "
-            f"| {pm(e, 'r@10_film')} | {e['chance@10']:.4f} "
-            f"| {pm(e, 'median_rank', 0)} | {pm(e, 'mrr')} | {pm(e, 'pred_pairwise_cos', 3)} "
-            f"| {e['target_pairwise_cos']:.3f} |"
+            f"| {pm(e, 'r@10')}{interval} "
+            f"| {pm(e, 'median_rank', 1)} | {pm(e, 'mrr')} | {pm(e, 'intra_r@1')} "
+            f"| {pm(e, 'intra_r@10')} | {pm(e, 'intra_median_rank', 1)} | {pm(e, 'intra_mrr')} "
+            f"| {pm(e, 'oracle_r@1')} | {pm(e, 'oracle_r@10')} "
+            f"| {pm(e, 'oracle_median_rank', 1)} | {pm(e, 'oracle_mrr')} "
+            f"| {pm(e, 'r@10_film')} |"
         )
     return "\n".join(lines) + "\n"
 
@@ -222,33 +265,64 @@ def write_baselines(
     features_dir: Path,
     video_encoder: str,
     val_movies_file: Path,
+    text_variant: str = "full",
     splits: Sequence[str] = SPLITS,
 ) -> None:
-    """``baseline-mean`` and ``baseline-nn-<encoder>`` predictions, fitted on train minus val."""
+    """Write all reference predictions using fit data that excludes validation films."""
     train_ids = read_targets(features_dir / "music" / "clap", "train")[0]
     held_out = val_movies(val_movies_file, [movie_of(s) for s in train_ids])
     fit_ids, fit_video = split_ids(features_dir, video_encoder, "fit", held_out)
     fit_z = load_targets(features_dir, "train", fit_ids)
     mean = normalise(fit_z.mean(axis=0, keepdims=True))
+    text_features = read_features(
+        features_dir / "text" / f"clap-{text_variant}", "movies", mmap=False
+    )
+    text_rows = {movie: row for row, movie in enumerate(text_features.ids)}
+    text_z = normalise(np.asarray(text_features.pooled, dtype=np.float32))
+    if text_z.shape[1] != fit_z.shape[1]:
+        raise ValueError(
+            f"text vectors have dimension {text_z.shape[1]}, music targets have {fit_z.shape[1]}"
+        )
+    rng = np.random.default_rng(0)
     for split in splits:
         ids, video = split_ids(features_dir, video_encoder, split, held_out)
+        movie_ids = [movie_of(segment_id) for segment_id in ids]
+        missing = sorted(set(movie_ids) - set(text_rows))
+        if missing:
+            raise KeyError(f"text cache {text_variant!r} is missing films: {missing[:3]}")
+
+        random_z = normalise(rng.standard_normal((len(ids), fit_z.shape[1])).astype(np.float32))
+        path = prediction_path(preds_dir, "baseline-random", 0, split, "none")
+        save_predictions(path, Predictions(ids, random_z))
+
         constant = np.repeat(mean, len(ids), axis=0)
         path = prediction_path(preds_dir, "baseline-mean", 0, split, "none")
         save_predictions(path, Predictions(ids, constant))
+
+        text_prediction = text_z[[text_rows[movie] for movie in movie_ids]]
+        path = prediction_path(preds_dir, "baseline-text", 0, split, "text_only")
+        save_predictions(path, Predictions(ids, text_prediction))
+
         nearest = np.concatenate(
             [(video[i : i + 1024] @ fit_video.T).argmax(1) for i in range(0, len(ids), 1024)]
         )
         method = f"baseline-nn-{video_encoder}"
         path = prediction_path(preds_dir, method, 0, split, "video_only")
         save_predictions(path, Predictions(ids, fit_z[nearest]))
-        log.info("%s: %d segments, baselines written", split, len(ids))
+        log.info("%s: %d segments, reference predictions written", split, len(ids))
 
 
 @hydra.main(version_base=None, config_path="../../configs", config_name="evaluate")
 def main(cfg: DictConfig) -> None:
     preds_dir, features_dir = Path(cfg.preds_dir), Path(cfg.paths.features_dir)
     if cfg.mode == "baselines":
-        write_baselines(preds_dir, features_dir, cfg.video_encoder, Path(cfg.val_movies_file))
+        write_baselines(
+            preds_dir,
+            features_dir,
+            cfg.video_encoder,
+            Path(cfg.val_movies_file),
+            cfg.text_variant,
+        )
         return
     if cfg.split == "test" and not cfg.confirm_test:
         raise ValueError("the test set is scored once, at the end: add confirm_test=true")

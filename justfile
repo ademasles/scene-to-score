@@ -81,7 +81,7 @@ ablate-text fusion encoder *ARGS:
 evaluate *ARGS:
     uv run python -m scene_to_score.evaluate {{ARGS}}
 
-# C3: reference predictions without training (mean music, nearest training video), e.g.
-# `just baselines video_encoder=vjepa2-large`
+# C3: random, mean-music, untrained CLAP-text, and nearest-training-video references, e.g.
+# `just baselines video_encoder=vjepa2-large text_variant=full`
 baselines *ARGS:
     uv run python -m scene_to_score.evaluate mode=baselines {{ARGS}}
