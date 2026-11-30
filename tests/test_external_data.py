@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from scene_to_score.data.external import make_segments, media_info, read_manifest
+from scene_to_score.data.external import make_segments, media_info, read_manifest, window
 from scene_to_score.features.cache import Features, write_features, write_targets
 from scene_to_score.features.external import audit
 from scene_to_score.predict_external import external_split
@@ -104,7 +104,7 @@ def test_unselected_scenes_do_not_need_to_be_downloaded_for_a_pilot_audit(
         tmp_path,
         [
             _row("scene-a", "movie-a"),
-            {**_row("scene-z", "movie-z"), "video_path": "not-downloaded.mp4"},
+            {**_row("scene-z", "movie-a"), "video_path": "not-downloaded.mp4"},
         ],
     )
 
@@ -318,4 +318,82 @@ def test_predict_checkpoints_refuses_a_text_only_model(tmp_path: Path) -> None:
             video_encoder="tiny",
             text_variant="full",
             device_name="cpu",
+        )
+
+
+def test_exclusion_ignores_case_spaces_and_punctuation(tmp_path: Path) -> None:
+    (tmp_path / "video.mp4").write_bytes(b"video placeholder")
+    manifest = _manifest(
+        tmp_path,
+        [
+            _row("s1", "movie-a"),
+            _row("s2", "movie-b", "Star-Wars: Episode IV"),
+            _row("s3", "star_wars_iv", ""),
+            _row("s4", "movie-c", "STAR  WARS"),
+        ],
+    )
+    scenes = read_manifest(manifest, tmp_path, dataset="cm", exclude_titles=("Star Wars",))
+    assert [scene.scene_id for scene in scenes] == ["s1"]
+
+
+def test_a_subset_covers_as_many_films_as_it_can(tmp_path: Path) -> None:
+    (tmp_path / "video.mp4").write_bytes(b"video placeholder")
+    rows = [_row(f"{film}-{i}", film) for film in ("a", "b", "c") for i in range(3)]
+    manifest = _manifest(tmp_path, rows)
+    scenes = read_manifest(manifest, tmp_path, dataset="cm", max_scenes=3)
+    assert sorted(scene.movie_id for scene in scenes) == ["a", "b", "c"]
+    again = read_manifest(manifest, tmp_path, dataset="cm", max_scenes=5)
+    assert [s.scene_id for s in again] == sorted(s.scene_id for s in again)
+    assert len({s.movie_id for s in again}) == 3
+
+
+def test_two_films_with_the_same_slug_are_refused(tmp_path: Path) -> None:
+    (tmp_path / "video.mp4").write_bytes(b"video placeholder")
+    manifest = _manifest(tmp_path, [_row("s1", "Film A"), _row("s2", "Film-A")])
+    with pytest.raises(ValueError, match="count as one film"):
+        read_manifest(manifest, tmp_path, dataset="cm")
+
+
+def test_probe_reads_the_window_of_a_stereo_track(tmp_path: Path) -> None:
+    path = tmp_path / "stereo.wav"
+    rate = 16_000
+    mono = np.concatenate([np.zeros(rate), np.full(rate, 8_000)]).astype("<i2")
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(2)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(np.repeat(mono, 2).tobytes())  # interleaved L, R
+
+    start = media_info(path, probe_seconds=0.5)
+    window_info = media_info(path, start_s=1.0, probe_seconds=0.5)
+
+    assert start["probe_rms"] == pytest.approx(0.0)
+    assert start["probe_seconds"] == pytest.approx(0.5)
+    assert window_info["probe_rms"] == pytest.approx(8_000 / 32_768, rel=0.02)
+    assert window_info["channels"] == 2
+
+
+def test_an_unreadable_video_is_skipped_not_fatal(tmp_path: Path) -> None:
+    (tmp_path / "video.mp4").write_bytes(b"not a video at all")
+    manifest = _manifest(tmp_path, [_row("broken", "movie")])
+    (scene,) = read_manifest(manifest, tmp_path, dataset="v2m-bench")
+    start, reason = window(scene, 10.0)
+    assert start is None and reason
+    report = audit([scene], segment_s=10.0)
+    assert report["n_scenes"] == 0 and "broken" in report["skipped"]
+
+
+def test_predict_checkpoints_only_reads_the_test_split(tmp_path: Path) -> None:
+    from scene_to_score.predict_external import predict_checkpoints
+
+    with pytest.raises(ValueError, match="only has a test split"):
+        predict_checkpoints(
+            features_dir=tmp_path,
+            checkpoint_dir=tmp_path,
+            preds_dir=tmp_path,
+            methods=["m"],
+            seeds=[0],
+            video_encoder="tiny",
+            text_variant="full",
+            split_name="val",
         )

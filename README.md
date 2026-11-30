@@ -120,14 +120,17 @@ just extract-external dataset=condensed-movies \
   max_scenes=100 'exclude_titles=["Star Wars"]'
 
 # Apply the OSSL-v2 checkpoints and write the regular retrieval table
-just predict-external dataset=v2m-bench \
+just predict-external dataset=v2m-bench confirm_test=true \
   methods='[early-vjepa2-large-full,cross_attn-vjepa2-large-full]' video_encoder=vjepa2-large
 ```
 
 `predict-external` requires the matching OSSL-v2 checkpoints in `outputs/ckpt/<method>/seed<k>.pt`.
 The generated caches, predictions and reports live under `data/features/<dataset>/` and
 `outputs/`; none are added to git. For Condensed Movies, use a manifest whose `title` column
-contains the source movie titles so the Star Wars exclusion is auditable.
+contains the source movie titles so the Star Wars exclusion is auditable. Exclusion ignores case,
+spaces and punctuation ("Star-Wars", "star_wars_iv" and "STAR WARS" are all excluded), and
+`max_scenes` takes scenes one film at a time (films in a seeded order), so a 100-scene subset
+covers as many films as possible.
 
 ## Conventions
 

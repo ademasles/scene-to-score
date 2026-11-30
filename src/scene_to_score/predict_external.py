@@ -17,7 +17,7 @@ import numpy as np
 import torch
 from omegaconf import DictConfig, OmegaConf
 
-from scene_to_score.evaluate import evaluate, markdown
+from scene_to_score.evaluate import aggregate, evaluate, markdown
 from scene_to_score.features.cache import read_features, read_targets
 from scene_to_score.predictions import Predictions, prediction_path, save_predictions
 from scene_to_score.seed import pick_device
@@ -103,8 +103,8 @@ def predict_checkpoints(
     scene_text: bool = False,
 ) -> list[dict[str, Any]]:
     """Write predictions for every requested checkpoint, preserving its trained condition."""
-    if split_name not in ("val", "test"):
-        raise ValueError(f"split_name must be val or test, got {split_name!r}")
+    if split_name != "test":
+        raise ValueError(f"an external cache only has a test split, got {split_name!r}")
     if not methods or not seeds:
         raise ValueError("methods and seeds must both be non-empty")
     device = pick_device(device_name)
@@ -157,6 +157,11 @@ def predict_checkpoints(
 
 @hydra.main(version_base=None, config_path="../../configs", config_name="predict_external")
 def main(cfg: DictConfig) -> None:
+    if not cfg.confirm_test:
+        raise ValueError(
+            "an external benchmark is a test set, scored once with frozen settings: "
+            "add confirm_test=true"
+        )
     methods = [str(method) for method in cfg.methods]
     seeds = [int(seed) for seed in cfg.seeds]
     features_dir = Path(cfg.features_dir)
@@ -174,7 +179,9 @@ def main(cfg: DictConfig) -> None:
         batch_size=int(cfg.batch_size),
         scene_text=bool(cfg.scene_text),
     )
-    rows, table = evaluate(preds_dir, features_dir, str(cfg.split), methods)
+    rows, _ = evaluate(preds_dir, features_dir, str(cfg.split), methods)
+    rows = [row for row in rows if row["seed"] in seeds]  # older seeds left in preds_dir
+    table = aggregate(rows)
     out = Path(cfg.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     meta = json.loads((features_dir / "music" / "clap" / "meta.json").read_text())

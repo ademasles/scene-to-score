@@ -62,7 +62,7 @@ def audit(scenes: list[ExternalScene], segment_s: float) -> dict[str, Any]:
         if start is None:
             skipped[scene.scene_id] = reason or "unknown"
             continue
-        audio = media_info(scene.audio)
+        audio = media_info(scene.audio, start_s=start, probe_seconds=segment_s)
         with av.open(str(scene.video)) as container:
             video_stream = container.streams.video[0]
             width, height = video_stream.width, video_stream.height
@@ -133,7 +133,11 @@ def _extract(cfg: DictConfig, scenes: list[ExternalScene]) -> None:
             "external_dataset": cfg.dataset,
             "dtype": str(video_encoder.dtype),
         },
-        split_info={"seconds_per_scene": video_seconds, "device": str(device), "complete": True},
+        split_info={
+            "seconds_per_scene": video_seconds,
+            "device": str(device),
+            "complete": cfg.max_scenes is None,
+        },
     )
     del video_encoder
     if device.type == "cuda":
@@ -165,7 +169,7 @@ def _extract(cfg: DictConfig, scenes: list[ExternalScene]) -> None:
         split_info={
             "seconds_per_scene": audio_seconds,
             "device": str(device),
-            "complete": True,
+            "complete": cfg.max_scenes is None,
             "skipped_scenes": skipped,
         },
     )
@@ -214,7 +218,7 @@ def _extract(cfg: DictConfig, scenes: list[ExternalScene]) -> None:
             {
                 "variant": text_variant,
                 "split": "movies",
-                "complete": True,
+                "complete": cfg.max_scenes is None,
                 "external_dataset": cfg.dataset,
                 "model_id": cfg.text_model_id,
                 "commit_hash": getattr(text_config, "_commit_hash", None),

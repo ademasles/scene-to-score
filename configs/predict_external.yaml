@@ -12,7 +12,8 @@ methods: []
 seeds: [0, 1, 2]
 video_encoder: vjepa2-large
 text_variant: full
-split: test
+split: test                 # an external cache only has a test split
+confirm_test: false         # scored once, with frozen settings: say so explicitly
 batch_size: 128
 # Also run the fusions on the scene descriptions (a different text from training, see
 # predict_external.py); by default they run on their null text only.

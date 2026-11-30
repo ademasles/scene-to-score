@@ -2,6 +2,7 @@
 
 import csv
 import logging
+import random
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Any, Protocol
 
 import av
 import numpy as np
+from av.error import FFmpegError
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +91,30 @@ class ExternalSegment(SegmentLike):
 
 
 _SLUG = re.compile(r"[^A-Za-z0-9-]+")
+_LETTERS = re.compile(r"[^0-9a-z]+")
+
+
+def _plain(value: str) -> str:
+    """Lowercase letters and digits only, so "Star-Wars", "star_wars" and "STAR WARS" match."""
+    return _LETTERS.sub("", value.casefold())
+
+
+def spread_over_films(
+    scenes: list["ExternalScene"], n: int, seed: int = 0
+) -> list["ExternalScene"]:
+    """``n`` scenes taken one film at a time (films in a seeded order), so a small subset still
+    covers as many films as possible; within a film, scenes keep their id order."""
+    by_film: dict[str, list[ExternalScene]] = {}
+    for scene in sorted(scenes, key=lambda item: item.scene_id):
+        by_film.setdefault(scene.movie_id, []).append(scene)
+    films = sorted(by_film)
+    random.Random(seed).shuffle(films)
+    chosen: list[ExternalScene] = []
+    while len(chosen) < n:
+        for film in films:
+            if by_film[film] and len(chosen) < n:
+                chosen.append(by_film[film].pop(0))
+    return sorted(chosen, key=lambda item: item.scene_id)
 
 
 def _slug(value: str, field: str, path: Path) -> str:
@@ -125,9 +151,10 @@ def read_manifest(
             raise KeyError(f"{path}: title is required to exclude {exclude_titles}")
         rows = list(reader)
 
-    excluded = tuple(value.casefold() for value in exclude_titles)
+    excluded = tuple(_plain(value) for value in exclude_titles if _plain(value))
     scenes: list[ExternalScene] = []
     seen: set[str] = set()
+    movie_of_slug: dict[str, str] = {}
     prefix = _slug(dataset, "dataset", path)
     for row in rows:
         scene_id = (row.get("scene_id") or "").strip()
@@ -136,11 +163,16 @@ def read_manifest(
         title = " ".join((row.get("title") or "").split())
         if not scene_id or not movie_id or not text:
             raise ValueError(f"{path}: scene_id, movie_id, and text must be non-empty")
-        if any(term in f"{title} {movie_id}".casefold() for term in excluded):
+        if any(term in _plain(f"{title} {movie_id}") for term in excluded):
             continue
 
         scene_slug = _slug(scene_id, "scene_id", path)
         movie_slug = _slug(movie_id, "movie_id", path)
+        if movie_of_slug.setdefault(movie_slug, movie_id) != movie_id:
+            raise ValueError(
+                f"{path}: movie ids {movie_of_slug[movie_slug]!r} and {movie_id!r} both become "
+                f"{movie_slug!r}: rename one, or they would count as one film"
+            )
         clip_id = f"{prefix}-{movie_slug}_{scene_slug}_0_1000"
         if clip_id in seen:
             raise ValueError(f"{path}: duplicate scene id after normalisation: {scene_id!r}")
@@ -169,7 +201,7 @@ def read_manifest(
     if max_scenes is not None:
         if len(scenes) < max_scenes:
             raise ValueError(f"{path}: requested {max_scenes} scenes but found {len(scenes)}")
-        scenes = scenes[:max_scenes]
+        scenes = spread_over_films(scenes, max_scenes)
     for scene in scenes:
         if not scene.video.is_file():
             raise FileNotFoundError(
@@ -190,8 +222,29 @@ def _duration(stream: Any, container: Any) -> float:
     raise ValueError(f"{container.name}: cannot determine stream duration")
 
 
-def media_info(path: Path, *, probe_seconds: float = 1.0) -> dict[str, float | int | str]:
-    """Inspect audio stream metadata and decode a short sample to expose silent/bad tracks."""
+def _mono(frame: Any) -> np.ndarray:
+    """One audio frame as mono float32 in [-1, 1], whatever the layout (planar or packed)."""
+    raw = frame.to_ndarray()
+    values = raw.astype(np.float32)
+    if raw.dtype == np.dtype(np.int16):
+        values /= 32768
+    elif raw.dtype == np.dtype(np.int32):
+        values /= 2_147_483_648
+    elif raw.dtype == np.dtype(np.uint8):
+        values = values / 127.5 - 1.0
+    channels = max(1, len(frame.layout.channels))
+    if frame.format.is_planar:
+        return values.reshape(channels, -1).mean(axis=0)
+    return values.reshape(-1, channels).mean(axis=1)
+
+
+def media_info(
+    path: Path, *, start_s: float = 0.0, probe_seconds: float = 1.0
+) -> dict[str, float | int | str]:
+    """Audio stream metadata, and the RMS and peak of ``probe_seconds`` decoded from ``start_s``.
+
+    Probe the extracted window itself: a track that starts with silence is not a silent track.
+    """
     size = path.stat().st_size
     with av.open(str(path)) as container:
         if not container.streams.audio:
@@ -202,29 +255,26 @@ def media_info(path: Path, *, probe_seconds: float = 1.0) -> dict[str, float | i
         duration = _duration(stream, container)
         if rate <= 0 or duration <= 0:
             raise ValueError(f"{path}: invalid audio metadata (rate={rate}, duration={duration})")
+        if start_s > 0 and stream.time_base is not None:
+            container.seek(int(start_s / stream.time_base), stream=stream, backward=True)
         limit = max(1, round(probe_seconds * rate))
         total = 0
         square_sum = 0.0
         peak = 0.0
         for frame in container.decode(stream):
-            raw = frame.to_ndarray()
-            values = raw.astype(np.float32)
-            if raw.dtype == np.dtype(np.int16):
-                values /= 32768
-            elif raw.dtype == np.dtype(np.int32):
-                values /= 2_147_483_648
-            elif raw.dtype == np.dtype(np.uint8):
-                values = values / 127.5 - 1.0
-            values = values.reshape(-1)
-            remaining = limit - total
-            if remaining <= 0:
-                break
-            values = values[:remaining]
+            values = _mono(frame)
+            if frame.time is not None and frame.time < start_s:  # before the window
+                skip = min(len(values), round((start_s - frame.time) * rate))
+                values = values[skip:]
+            values = values[: limit - total]
             if not np.isfinite(values).all():
                 raise ValueError(f"{path}: non-finite audio samples")
-            square_sum += float(np.square(values, dtype=np.float64).sum())
-            peak = max(peak, float(np.abs(values).max(initial=0.0)))
-            total += len(values)
+            if len(values):
+                square_sum += float(np.square(values, dtype=np.float64).sum())
+                peak = max(peak, float(np.abs(values).max()))
+                total += len(values)
+            if total >= limit:
+                break
         if total == 0:
             raise ValueError(f"{path}: audio stream could not be decoded")
         return {
@@ -233,6 +283,7 @@ def media_info(path: Path, *, probe_seconds: float = 1.0) -> dict[str, float | i
             "duration_s": duration,
             "sample_rate": rate,
             "channels": channels,
+            "probe_start_s": start_s,
             "probe_seconds": total / rate,
             "probe_rms": float(np.sqrt(square_sum / total)),
             "probe_peak": peak,
@@ -241,14 +292,14 @@ def media_info(path: Path, *, probe_seconds: float = 1.0) -> dict[str, float | i
 
 def window(scene: ExternalScene, segment_s: float) -> tuple[float | None, str | None]:
     """Start of the scene's segment, or ``None`` and the reason it cannot hold one."""
-    with av.open(str(scene.video)) as container:
-        if not container.streams.video:
-            return None, "no video stream"
-        video_duration = _duration(container.streams.video[0], container)
     try:
+        with av.open(str(scene.video)) as container:
+            if not container.streams.video:
+                return None, "no video stream"
+            video_duration = _duration(container.streams.video[0], container)
         audio = media_info(scene.audio)
-    except ValueError as exc:
-        return None, str(exc)
+    except (ValueError, OSError, FFmpegError) as exc:  # unreadable media: skip it
+        return None, f"{type(exc).__name__}: {exc}"
     available = min(video_duration, float(audio["duration_s"]))
     start = scene.start_s if scene.start_s is not None else (available - segment_s) / 2
     if not np.isfinite(available) or start < 0 or start + segment_s > available + 1e-6:
