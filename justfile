@@ -52,9 +52,29 @@ extract-video *ARGS:
 extract-text *ARGS:
     uv run python -m scene_to_score.features.text {{ARGS}}
 
-# A4: train on cached features, e.g. `just train objective=cosine method=video_only-dinov2-cos`
+# A4: train one model, e.g. `just train fusion=early method=early-dinov2-full`
 train *ARGS:
     uv run python -m scene_to_score.train {{ARGS}}
+
+# C2: CLAP audio vectors of the music (the targets), same subset as the video, e.g.
+# `just extract-music data.n_train_movies=400 data.n_test_movies=100`
+extract-music *ARGS:
+    uv run python -m scene_to_score.features.music {{ARGS}}
+
+# B2: late fusion of the video-only and text-only predictions (no training), e.g.
+# `just late seeds=[0]`
+late *ARGS:
+    uv run python -m scene_to_score.late {{ARGS}}
+
+# B3: regular, video_only and text_shuffled predictions of a fusion, 3 seeds. Pass the best lr and
+# weight decay of the grid, e.g. `just ablate-conditions early dinov2-large lr=3e-4`
+ablate-conditions fusion encoder *ARGS:
+    set -e; for s in 0 1 2; do uv run python -m scene_to_score.train fusion={{fusion}} video_encoder={{encoder}} 'extra_conditions=[video_only,text_shuffled]' seed=$s method={{fusion}}-{{encoder}}-full {{ARGS}}; done
+
+# B3: text variants of the best fusion, 3 seeds each. All of them read the pooled text (only `full`
+# has tokens), so that the variants differ by the text alone.
+ablate-text fusion encoder *ARGS:
+    set -e; for v in full noyear genres synopsis; do for s in 0 1 2; do uv run python -m scene_to_score.train fusion={{fusion}} video_encoder={{encoder}} text_variant=$v text_input=pooled seed=$s method={{fusion}}-{{encoder}}-$v-pooled {{ARGS}}; done; done
 
 # Demo: an unseen mp4 in, the same video with generated music out, e.g.
 # `just demo input=clip.mp4 checkpoint=outputs/ckpt/video_only-vjepa2/seed0.pt`

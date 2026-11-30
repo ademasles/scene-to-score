@@ -1,14 +1,24 @@
-# A4: train a fusion + head on cached features (contract 1.6), e.g.
+# A4/B3: train a fusion + head on cached features (contract 1.6), e.g.
 #   just train video_encoder=vjepa2-large objective=cosine method=video_only-vjepa2-cos
+#   just train fusion=early extra_conditions=[video_only,text_shuffled] \
+#     method=early-dinov2-full
 defaults:
   - paths: default
   - data: ossl_v2
   - _self_
 
 method: video_only-dinov2   # names outputs/preds/<method>/ and outputs/ckpt/<method>/
-condition: video_only       # contract 1.5 condition of the predictions written
+condition: auto             # contract 1.5 condition written; auto = from the inputs read
+# Other conditions written from the same trained model: video_only (null text, early and
+# cross_attn only), text_shuffled (texts swapped between movies). text_only is the output of
+# the text_only fusion itself.
+extra_conditions: []
 video_encoder: dinov2-large # features_dir/video/<video_encoder>
-fusion: video_mean          # stand-in VideoOnly until feat/fusion lands
+text_variant: full          # features_dir/text/clap-<text_variant>: full|noyear|genres|synopsis
+text_input: tokens          # tokens (CLAP states, full only) | pooled (final vector, 1 token)
+# video_mean | video_only | text_only | early | cross_attn (its width is d_h; 256 in fusion.py)
+fusion: video_mean
+fusion_dropout: 0.0         # inside the fusion; `dropout` below is the head's
 objective: infonce          # infonce | cosine
 n_hypotheses: 1             # K > 1: winner-takes-all multi-hypothesis head
 d_h: 1024

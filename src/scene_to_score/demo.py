@@ -29,7 +29,7 @@ from scene_to_score.features.cache import read_targets
 from scene_to_score.features.video import VideoEncoder, load_encoder, sample_frames
 from scene_to_score.generation import empty_text_embedding, generate, load_pipeline
 from scene_to_score.seed import pick_device, seed_everything
-from scene_to_score.train import Predictor, build
+from scene_to_score.train import NULL_TEXT_FUSIONS, Predictor, build
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +80,13 @@ def predict(model: Predictor, tokens: torch.Tensor, device: torch.device) -> tor
     """One unit-norm CLAP vector per window (W x 512); hypothesis 0 if the head has several."""
     mask = torch.ones(tokens.shape[:2], dtype=torch.bool, device=device)
     model.eval()
-    z = model(tokens.to(device), mask)
+    null = getattr(model.fusion, "null_text", None)
+    if null is None:
+        z = model(tokens.to(device), mask)
+    else:  # a video + text fusion: the demo has no film text, so it runs on the null text
+        t_tok = tokens.new_zeros(tokens.shape[0], 1, null.token.shape[0]).to(device)
+        t_mask = torch.ones(tokens.shape[0], 1, dtype=torch.bool, device=device)
+        z = model(tokens.to(device), mask, t_tok, t_mask, text_missing=True)
     if z.ndim == 3:
         z = z[:, 0]
     return torch.nn.functional.normalize(z.float(), dim=-1)
@@ -161,8 +167,14 @@ def load_predictor(checkpoint: Path, d_video: int, device: torch.device) -> tupl
     state = torch.load(checkpoint, map_location="cpu", weights_only=False)
     if "config" not in state:
         raise ValueError(f"{checkpoint} has no config: retrain with the current train.py")
-    cfg = OmegaConf.create(state["config"])
-    model = build(cast(DictConfig, cfg), d_video)
+    cfg = cast(DictConfig, OmegaConf.create(state["config"]))
+    cfg.setdefault("fusion_dropout", 0.0)  # checkpoints written before #14
+    d_text = None
+    if cfg.fusion in NULL_TEXT_FUSIONS:
+        d_text = int(state["state_dict"]["fusion.null_text.token"].shape[0])
+    elif cfg.fusion == "text_only":
+        raise ValueError(f"{checkpoint} is a text-only model: the demo needs one that reads video")
+    model = build(cfg, d_video, d_text)
     model.load_state_dict(state["state_dict"])
     return model.to(device).eval(), cfg
 

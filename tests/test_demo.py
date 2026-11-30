@@ -80,8 +80,9 @@ def test_join_refuses_pieces_without_a_tail() -> None:
 
 def test_checkpoint_round_trip_and_prediction(tmp_path: Path) -> None:
     torch.manual_seed(0)
-    model = build(OmegaConf.create(TRAIN_CFG), 4)
+    model = build(OmegaConf.create({**TRAIN_CFG, "fusion_dropout": 0.0}), 4)
     ckpt = tmp_path / "seed0.pt"
+    # The saved config predates fusion_dropout, like the checkpoints of the first runs.
     torch.save({"state_dict": model.state_dict(), "val_r10": 0.1, "config": TRAIN_CFG}, ckpt)
     loaded, cfg = load_predictor(ckpt, 4, torch.device("cpu"))
     assert cfg.method == "video_only-test"
@@ -125,3 +126,24 @@ def test_mux_replaces_the_sound(tmp_path: Path) -> None:
         pytest.skip("ffmpeg not installed")
     with av.open(str(out)) as container:
         assert len(container.streams.video) == 1 and len(container.streams.audio) == 1
+
+
+@pytest.mark.parametrize("fusion", ["early", "cross_attn"])
+def test_a_text_fusion_runs_on_the_null_text(tmp_path: Path, fusion: str) -> None:
+    torch.manual_seed(0)
+    train_cfg = {**TRAIN_CFG, "fusion": fusion, "d_h": 16, "fusion_dropout": 0.0}
+    model = build(OmegaConf.create(train_cfg), 4, 6)
+    ckpt = tmp_path / "seed0.pt"
+    torch.save({"state_dict": model.state_dict(), "val_r10": 0.1, "config": train_cfg}, ckpt)
+    loaded, _ = load_predictor(ckpt, 4, torch.device("cpu"))
+    z = predict(loaded, torch.randn(3, 2, 4), torch.device("cpu"))
+    assert z.shape == (3, 512)
+
+
+def test_a_text_only_checkpoint_is_refused(tmp_path: Path) -> None:
+    train_cfg = {**TRAIN_CFG, "fusion": "text_only", "d_h": 16, "fusion_dropout": 0.0}
+    model = build(OmegaConf.create(train_cfg), 4, 6)
+    ckpt = tmp_path / "seed0.pt"
+    torch.save({"state_dict": model.state_dict(), "val_r10": 0.1, "config": train_cfg}, ckpt)
+    with pytest.raises(ValueError, match="text-only"):
+        load_predictor(ckpt, 4, torch.device("cpu"))
