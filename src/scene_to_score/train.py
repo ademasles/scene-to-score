@@ -6,8 +6,10 @@ VideoOnly reference) and, from ``fusion.py``, ``video_only``, ``text_only``, ``e
 ``movies``); a segment uses the text of its movie.
 
 Conditions (contract 1.5): ``both`` is the real text, ``video_only`` forces the null text,
-``text_shuffled`` gives every movie the text of another movie of the same split (fixed seed).
-``extra_conditions`` writes more prediction files from the same trained model.
+``text_shuffled`` gives every movie the text of another movie of the same split (the same swap
+for every training seed). ``condition=auto`` names the condition from the inputs the model reads.
+``extra_conditions`` writes more prediction files from the same trained model. Conditions that
+do not fit the model are refused before training.
 """
 
 import copy
@@ -84,16 +86,50 @@ FUSIONS: dict[str, Callable[..., nn.Module]] = {"video_mean": VideoMeanPool}
 TEXT_FUSIONS = ("text_only", "early", "cross_attn")
 NULL_TEXT_FUSIONS = ("early", "cross_attn")
 CONDITIONS = ("both", "video_only", "text_only", "text_shuffled", "noyear", "gray")
+SHUFFLE_SEED = 0  # text_shuffled: the same swap of texts for every training seed
 
 
-def build_fusion(name: str, d_video: int, d_text: int | None, d_h: int) -> nn.Module:
+def available_conditions(fusion: str, text_variant: str, video_encoder: str) -> set[str]:
+    """Contract 1.5 conditions a model can be run under, from what it reads."""
+    gray = {"gray"} if video_encoder.endswith("-gray") else set()
+    noyear = {"noyear"} if text_variant == "noyear" else set()
+    if fusion == "text_only":
+        return {"text_only", "text_shuffled"} | noyear
+    if fusion in NULL_TEXT_FUSIONS:
+        return {"both", "video_only", "text_shuffled"} | noyear | gray
+    return {"video_only"} | gray
+
+
+def conditions_of(cfg: DictConfig) -> list[str]:
+    """Conditions to write, checked against the model; ``auto`` is the model's regular output."""
+    regular = "text_only" if cfg.fusion == "text_only" else "video_only"
+    if cfg.fusion in NULL_TEXT_FUSIONS:
+        regular = "both"
+    first = regular if cfg.condition == "auto" else str(cfg.condition)
+    conditions = list(dict.fromkeys([first, *cfg.get("extra_conditions", [])]))
+    unknown = sorted(set(conditions) - set(CONDITIONS))
+    if unknown:
+        raise ValueError(f"unknown conditions {unknown}, expected some of {CONDITIONS}")
+    allowed = available_conditions(cfg.fusion, cfg.text_variant, cfg.video_encoder)
+    refused = sorted(set(conditions) - allowed)
+    if refused:
+        raise ValueError(
+            f"conditions {refused} are not available for fusion {cfg.fusion!r} with "
+            f"{cfg.video_encoder} and text {cfg.text_variant!r}, expected some of {sorted(allowed)}"
+        )
+    return conditions
+
+
+def build_fusion(
+    name: str, d_video: int, d_text: int | None, d_h: int, dropout: float = 0.0
+) -> nn.Module:
     if name in FUSIONS:
         return FUSIONS[name](d_video, d_h)
     if name in TEXT_FUSIONS and d_text is None:
         raise ValueError(f"fusion {name!r} needs the text features")
     if name == "cross_attn":
-        return fusion_lib.build_fusion(name, d_video, d_text or 0, d_model=d_h)
-    return fusion_lib.build_fusion(name, d_video, d_text or 0, d_h=d_h)
+        return fusion_lib.build_fusion(name, d_video, d_text or 0, d_model=d_h, dropout=dropout)
+    return fusion_lib.build_fusion(name, d_video, d_text or 0, d_h=d_h, dropout=dropout)
 
 
 class Predictor(nn.Module):
@@ -135,14 +171,25 @@ class TextBank:
         return self.tokens[index].float(), self.mask[index]
 
 
-def load_texts(text_dir: Path) -> TextBank:
+def load_texts(text_dir: Path, text_input: str = "tokens") -> TextBank:
+    """CLAP text states of the movies, or (``pooled``) their final CLAP vector as one token."""
     features = read_features(text_dir, "movies", mmap=False)
-    if features.tokens is None or features.mask is None:
-        raise ValueError(f"{text_dir}: the text cache has no tokens")
+    if text_input == "pooled":
+        tokens = features.pooled[:, None]
+        mask = np.ones(tokens.shape[:2], dtype=bool)
+    elif text_input != "tokens":
+        raise ValueError(f"text_input must be 'tokens' or 'pooled', got {text_input!r}")
+    elif features.tokens is None or features.mask is None:
+        raise ValueError(
+            f"{text_dir}: the text cache has no tokens; use text_input=pooled or add the variant "
+            "to token_variants"
+        )
+    else:
+        tokens, mask = features.tokens, features.mask
     return TextBank(
         row={movie: row for row, movie in enumerate(features.ids)},
-        tokens=torch.from_numpy(np.asarray(features.tokens)),
-        mask=torch.from_numpy(np.asarray(features.mask)),
+        tokens=torch.from_numpy(np.asarray(tokens)),
+        mask=torch.from_numpy(np.asarray(mask)),
     )
 
 
@@ -249,22 +296,25 @@ def predict_condition(
     batch_size: int,
     condition: str,
     fusion: str,
-    seed: int,
 ) -> torch.Tensor:
-    """Predictions under a contract 1.5 condition.
+    """Predictions under a contract 1.5 condition (see :func:`conditions_of`).
 
-    Without text features (video-only fusions) every condition is the same prediction.
+    A video-only fusion reads no text: only its own outputs (``video_only``, ``gray``) exist.
     ``text_only`` is the output of the TextOnly model itself: a fusion trained with both
     modalities has no null video, so it cannot be asked for it.
     """
-    if split.texts is None or condition in ("both", "noyear"):
+    if split.texts is None:
+        if condition not in ("video_only", "gray"):
+            raise ValueError(f"condition {condition!r} needs the text: fusion {fusion!r} has none")
+        return predict(model, split, device, batch_size)
+    if condition in ("both", "noyear", "gray"):
         return predict(model, split, device, batch_size)
     if condition == "video_only":
         if fusion not in NULL_TEXT_FUSIONS:
             raise ValueError(f"fusion {fusion!r} has no null text for the video_only condition")
         return predict(model, split, device, batch_size, text_missing=True)
     if condition == "text_shuffled":
-        source = shuffled_movies([movie_of(s) for s in split.ids], seed)
+        source = shuffled_movies([movie_of(s) for s in split.ids], SHUFFLE_SEED)
         return predict(model, split, device, batch_size, source=source)
     if condition == "text_only" and fusion == "text_only":
         return predict(model, split, device, batch_size)
@@ -332,12 +382,13 @@ def fit(
 
 
 def build(cfg: DictConfig, d_video: int, d_text: int | None = None) -> Predictor:
-    fusion = build_fusion(cfg.fusion, d_video, d_text, cfg.d_h)
+    fusion = build_fusion(cfg.fusion, d_video, d_text, cfg.d_h, cfg.fusion_dropout)
     head = Head(cfg.d_h, hidden=cfg.hidden, n_hypotheses=cfg.n_hypotheses, dropout=cfg.dropout)
     return Predictor(fusion, head)
 
 
 def run(cfg: DictConfig) -> dict[str, float]:
+    conditions = conditions_of(cfg)
     seed_everything(cfg.seed)
     device = pick_device(cfg.device)
     features_dir = Path(cfg.paths.features_dir)
@@ -345,7 +396,7 @@ def run(cfg: DictConfig) -> dict[str, float]:
     target_dir = features_dir / "music" / "clap"
     texts = None
     if cfg.fusion in TEXT_FUSIONS:
-        texts = load_texts(features_dir / "text" / f"clap-{cfg.text_variant}")
+        texts = load_texts(features_dir / "text" / f"clap-{cfg.text_variant}", cfg.text_input)
     full_train = load_split(video_dir, target_dir, "train", texts)
     held_out = val_movies(Path(cfg.val_movies_file), [movie_of(s) for s in full_train.ids])
     is_val = np.array([movie_of(s) in held_out for s in full_train.ids])
@@ -366,16 +417,13 @@ def run(cfg: DictConfig) -> dict[str, float]:
         {
             "state_dict": model.state_dict(),
             "val_r10": best,
-            "cfg": OmegaConf.to_container(cfg, resolve=True),
+            "config": OmegaConf.to_container(cfg, resolve=True),
         },
         ckpt,
     )
-    conditions = [cfg.condition, *cfg.get("extra_conditions", [])]
-    for condition in dict.fromkeys(conditions):
+    for condition in conditions:
         for name, split in (("val", val), ("test", test)):
-            z_hat = predict_condition(
-                model, split, device, cfg.batch_size, condition, cfg.fusion, cfg.seed
-            )
+            z_hat = predict_condition(model, split, device, cfg.batch_size, condition, cfg.fusion)
             path = prediction_path(out / "preds", cfg.method, cfg.seed, name, condition)
             save_predictions(path, Predictions(split.ids, z_hat.numpy().astype(np.float32)))
     log.info("best val R@10 %.4f; predictions in %s", best, out / "preds" / cfg.method)

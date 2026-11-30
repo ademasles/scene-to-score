@@ -8,14 +8,12 @@ defaults:
 video_method: video-only
 text_method: text-only
 out_method: late
-# Condition of the files read and written (the models' regular output).
-condition: both
-# Condition read from each model, when it differs from `condition` (default: the same).
-# text_shuffled with the alpha of the real texts:
-#   just late condition=text_shuffled video_condition=both text_condition=text_shuffled \
-#     reuse_alpha=true
-video_condition: null
-text_condition: null
+# Conditions of the files read (what train.py writes for each model) and of the file written.
+video_condition: video_only
+text_condition: text_only
+out_condition: both
+# Keep the alpha already chosen with the real texts:
+#   just late text_condition=text_shuffled out_condition=text_shuffled reuse_alpha=true
 reuse_alpha: false
 seeds: [0, 1, 2]
 splits: [val, test]

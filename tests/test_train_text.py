@@ -6,12 +6,16 @@ import numpy as np
 import pytest
 import torch
 
-from scene_to_score.features.cache import Features, write_features
+from scene_to_score.features.cache import Features, write_features, write_targets
 from scene_to_score.heads import Head
+from scene_to_score.late import run_seed
+from scene_to_score.predictions import load_predictions, prediction_path
 from scene_to_score.train import (
+    SHUFFLE_SEED,
     Predictor,
     Split,
     TextBank,
+    available_conditions,
     build_fusion,
     load_texts,
     movie_of,
@@ -19,6 +23,7 @@ from scene_to_score.train import (
     predict_condition,
     shuffled_movies,
 )
+from scene_to_score.train import run as train_run
 
 D_VIDEO, D_TEXT, D_H, D_OUT = 6, 5, 8, 4
 MOVIES = ["10", "20", "30", "40"]
@@ -52,7 +57,7 @@ def model(name: str) -> Predictor:
 
 
 def run(m: Predictor, s: Split, condition: str, fusion: str) -> torch.Tensor:
-    return predict_condition(m, s, torch.device("cpu"), 3, condition, fusion, seed=0)
+    return predict_condition(m, s, torch.device("cpu"), 3, condition, fusion)
 
 
 def test_movie_of() -> None:
@@ -116,7 +121,7 @@ def test_conditions_on_a_fusion_with_null_text() -> None:
     other = split(TextBank(bank().row, torch.randn(4, 3, D_TEXT).half(), bank().mask))
     torch.testing.assert_close(video_only, run(m, other, "video_only", "early"))
     # shuffling is the same as feeding the swapped texts by hand.
-    source = shuffled_movies([movie_of(i) for i in s.ids], 0)
+    source = shuffled_movies([movie_of(i) for i in s.ids], SHUFFLE_SEED)
     torch.testing.assert_close(shuffled, predict(m, s, torch.device("cpu"), 3, source=source))
 
 
@@ -137,11 +142,117 @@ def test_unavailable_conditions_are_refused() -> None:
     run(model("text_only"), s, "text_shuffled", "text_only")
 
 
-def test_without_texts_every_condition_is_the_same_prediction() -> None:
+def test_without_texts_the_text_conditions_are_refused() -> None:
     m, s = model("video_only"), split(None)
-    base = run(m, s, "video_only", "video_only")
-    torch.testing.assert_close(base, run(m, s, "text_shuffled", "video_only"))
-    torch.testing.assert_close(base, run(m, s, "both", "video_only"))
+    run(m, s, "video_only", "video_only")
+    for condition in ("both", "text_shuffled", "noyear"):
+        with pytest.raises(ValueError, match="needs the text"):
+            run(m, s, condition, "video_only")
+
+
+def test_available_conditions_follow_the_inputs() -> None:
+    assert available_conditions("video_mean", "full", "dinov2-large") == {"video_only"}
+    assert "gray" in available_conditions("video_mean", "full", "dinov2-large-gray")
+    assert "noyear" not in available_conditions("early", "full", "dinov2-large")
+    assert "noyear" in available_conditions("early", "noyear", "dinov2-large")
+
+
+def test_load_texts_without_tokens_needs_pooled(tmp_path: Path) -> None:
+    features = Features(MOVIES, np.ones((len(MOVIES), 4), dtype=np.float16) / 2, None, None)
+    write_features(tmp_path, "movies", features, {"encoder": "toy"})
+    with pytest.raises(ValueError, match="text_input=pooled"):
+        load_texts(tmp_path)
+    pooled = load_texts(tmp_path, "pooled")
+    assert pooled.tokens.shape == (len(MOVIES), 1, 4) and bool(pooled.mask.all())
+    with pytest.raises(ValueError, match="text_input"):
+        load_texts(tmp_path, "words")
+
+
+def _unit(n: int, seed: int) -> np.ndarray:
+    z = np.random.default_rng(seed).normal(size=(n, 512)).astype(np.float32)
+    return z / np.linalg.norm(z, axis=1, keepdims=True)
+
+
+def _caches(root: Path) -> None:
+    """Video, music and text caches; like the real ones, music has no ``val`` split."""
+    for split_name, movies in (("train", range(20)), ("test", range(20, 23))):
+        ids = [f"{m}_{c}_0_3000@{s}" for m in movies for c in range(2) for s in (0, 1000)]
+        z = _unit(len(ids), len(ids))
+        tokens = z[:, None, :16].repeat(2, axis=1)
+        features = Features(ids, tokens.mean(1), tokens, np.ones((len(ids), 2), dtype=bool))
+        write_features(root / "video" / "tiny", split_name, features, {"encoder": "tiny"})
+        write_targets(root / "music" / "clap", split_name, ids, z, {"encoder": "clap"})
+    films = [str(m) for m in range(23)]
+    text_tokens = _unit(len(films) * 3, 1)[:, :D_TEXT].reshape(len(films), 3, D_TEXT)
+    mask = np.ones((len(films), 3), dtype=bool)
+    text = Features(films, text_tokens.mean(1), text_tokens, mask)
+    write_features(root / "text" / "clap-full", "movies", text, {"encoder": "toy"})
+
+
+def _train(tmp_path: Path, *overrides: str) -> None:
+    from hydra import compose, initialize_config_dir
+
+    config_dir = Path(__file__).resolve().parents[1] / "configs"
+    with initialize_config_dir(version_base=None, config_dir=str(config_dir)):
+        cfg = compose(
+            config_name="train",
+            overrides=[
+                f"paths.features_dir={tmp_path / 'features'}",
+                f"outputs_dir={tmp_path / 'out'}",
+                f"val_movies_file={tmp_path / 'none.txt'}",
+                *("video_encoder=tiny", "device=cpu", "d_h=16", "hidden=16"),
+                *("batch_size=16", "max_epochs=2", *overrides),
+            ],
+        )
+    train_run(cfg)
+
+
+def test_training_with_text_then_late_fusion(tmp_path: Path) -> None:
+    _caches(tmp_path / "features")
+    _train(tmp_path, "fusion=early", "method=early", "extra_conditions=[video_only,text_shuffled]")
+    _train(tmp_path, "fusion=video_only", "method=video-only")
+    _train(tmp_path, "fusion=text_only", "method=text-only", "extra_conditions=[text_shuffled]")
+    preds = tmp_path / "out" / "preds"
+    for split_name in ("val", "test"):
+        for condition in ("both", "video_only", "text_shuffled"):
+            assert prediction_path(preds, "early", 0, split_name, condition).exists()
+    state = torch.load(tmp_path / "out" / "ckpt" / "early" / "seed0.pt", weights_only=False)
+    assert state["config"]["fusion"] == "early"
+
+    def late(text_condition: str, out_condition: str, *, reuse_alpha: bool) -> float:
+        return run_seed(
+            preds,
+            tmp_path / "features",
+            video_method="video-only",
+            text_method="text-only",
+            out_method="late",
+            seed=0,
+            text_condition=text_condition,
+            out_condition=out_condition,
+            reuse_alpha=reuse_alpha,
+        )
+
+    alpha = late("text_only", "both", reuse_alpha=False)
+    assert late("text_shuffled", "text_shuffled", reuse_alpha=True) == alpha
+    out = load_predictions(prediction_path(preds, "late", 0, "test", "text_shuffled"))
+    assert len(out.segment_ids) == 12
+
+
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        (("fusion=video_only", "condition=text_shufled"), "unknown conditions"),
+        (("fusion=video_only", "condition=text_shuffled"), "not available"),
+        (("fusion=text_only", "condition=video_only"), "not available"),
+        (("fusion=early", "condition=noyear"), "not available"),
+        (("fusion=video_mean", "condition=gray"), "not available"),
+    ],
+)
+def test_bad_conditions_stop_before_training(
+    tmp_path: Path, overrides: tuple[str, ...], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):  # no cache on disk: refused before reading it
+        _train(tmp_path, *overrides)
 
 
 def test_text_fusions_need_the_text_features() -> None:
