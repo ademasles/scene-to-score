@@ -8,6 +8,8 @@ other clip as a candidate and ties counted against the true music:
 - ``r@1``, ``r@5``, ``r@10`` and ``chance@10`` (= 10 / number of clips);
 - ``median_rank`` and ``mrr`` (mean reciprocal rank);
 - ``r@10_film``: R@10 averaged per film first, so a film with many clips does not dominate;
+- ``r@10_lo`` and ``r@10_hi``: a 95 % bootstrap interval of R@10 that resamples films (the
+  clips of a film are not independent), so it shows what another set of films could give;
 - collapse: ``pred_pairwise_cos`` against ``target_pairwise_cos`` (mean cosine between two
   different clips). A prediction that collapses to the mean music has a pairwise cosine near 1;
   ``cos_to_target`` is the mean cosine between a prediction and its own music.
@@ -77,6 +79,21 @@ def pairwise_cos(z: np.ndarray) -> float:
     return float((total @ total - n) / (n * (n - 1)))
 
 
+def film_bootstrap(
+    films: Sequence[str], hits: np.ndarray, n_boot: int = 1000, seed: int = 0
+) -> tuple[float, float]:
+    """95 % interval of the hit rate when the films (with all their clips) are resampled."""
+    names = sorted(set(films))
+    index = {name: i for i, name in enumerate(names)}
+    film_of = np.array([index[f] for f in films])
+    total = np.bincount(film_of, weights=hits.astype(np.float64), minlength=len(names))
+    count = np.bincount(film_of, minlength=len(names)).astype(np.float64)
+    draws = np.random.default_rng(seed).integers(0, len(names), size=(n_boot, len(names)))
+    rates = total[draws].sum(axis=1) / count[draws].sum(axis=1)
+    low, high = np.quantile(rates, [0.025, 0.975])
+    return float(low), float(high)
+
+
 def scores(ids: Sequence[str], z_hat: np.ndarray, z: np.ndarray) -> dict[str, float]:
     """Every metric of one prediction file, on the middle segment of each clip."""
     rows = evaluation_rows(ids)
@@ -90,6 +107,8 @@ def scores(ids: Sequence[str], z_hat: np.ndarray, z: np.ndarray) -> dict[str, fl
     for row, r in zip(rows, rank, strict=True):
         films.setdefault(movie_of(ids[int(row)]), []).append(bool(r <= 10))
     out["r@10_film"] = float(np.mean([np.mean(hits) for hits in films.values()]))
+    clip_films = [movie_of(ids[int(row)]) for row in rows]
+    out["r@10_lo"], out["r@10_hi"] = film_bootstrap(clip_films, rank <= 10)
     first = z_hat[rows] if z_hat.ndim == 2 else z_hat[rows, 0]
     out["pred_pairwise_cos"] = pairwise_cos(first)
     out["target_pairwise_cos"] = pairwise_cos(z[rows])
@@ -136,7 +155,8 @@ def markdown(table: list[dict[str, Any]], split: str) -> str:
         f"# Evaluation on {split}",
         "",
         "Middle segment of each clip, every other clip a candidate, ties against the true "
-        "music. Mean ± standard deviation over seeds.",
+        "music. Mean ± standard deviation over seeds; in brackets, the 95 % interval of R@10 "
+        "when the films are resampled (averaged over seeds).",
         "",
         "| Method | Condition | Seeds | R@1 | R@10 | R@10 per film | Chance@10 | Median rank "
         "| MRR | Pred. pairwise cos | Target pairwise cos |",
@@ -145,7 +165,8 @@ def markdown(table: list[dict[str, Any]], split: str) -> str:
     for e in table:
         lines.append(
             f"| {e['method']} | {e['condition']} | {e['seeds']} | {pm(e, 'r@1')} "
-            f"| {pm(e, 'r@10')} | {pm(e, 'r@10_film')} | {e['chance@10']:.4f} "
+            f"| {pm(e, 'r@10')} [{e['r@10_lo']:.3f}, {e['r@10_hi']:.3f}] "
+            f"| {pm(e, 'r@10_film')} | {e['chance@10']:.4f} "
             f"| {pm(e, 'median_rank', 0)} | {pm(e, 'mrr')} | {pm(e, 'pred_pairwise_cos', 3)} "
             f"| {e['target_pairwise_cos']:.3f} |"
         )

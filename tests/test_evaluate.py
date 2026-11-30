@@ -8,6 +8,7 @@ import pytest
 from scene_to_score.evaluate import (
     aggregate,
     evaluate,
+    film_bootstrap,
     markdown,
     pairwise_cos,
     ranks,
@@ -124,3 +125,12 @@ def test_evaluate_a_trained_method_over_seeds(tmp_path: Path) -> None:
         evaluate(preds, features, "val")
     with pytest.raises(ValueError, match="split"):
         evaluate(preds, features, "train")
+
+
+def test_film_bootstrap_brackets_the_rate_and_widens_with_few_films() -> None:
+    hits = np.array([1, 1, 1, 0, 0, 0, 1, 0], dtype=bool)
+    films = ["a", "a", "a", "b", "b", "b", "c", "c"]
+    low, high = film_bootstrap(films, hits)
+    assert 0.0 <= low <= hits.mean() <= high <= 1.0 and high > low
+    same = film_bootstrap(["a"] * 8, hits)
+    assert same == pytest.approx((hits.mean(), hits.mean()))
