@@ -9,7 +9,7 @@ from scene_to_score.features.cache import Features, write_features, write_target
 from scene_to_score.heads import Head
 from scene_to_score.losses import InfoNCE, cosine_loss, winners
 from scene_to_score.predictions import load_predictions, prediction_path
-from scene_to_score.train import evaluation_rows, recall_at_k, run, val_movies
+from scene_to_score.train import conditions_of, evaluation_rows, recall_at_k, run, val_movies
 
 
 def _unit(*shape: int, seed: int = 0) -> torch.Tensor:
@@ -105,7 +105,8 @@ def test_run_trains_and_writes_contract_predictions(tmp_path: Path) -> None:
     result = run(cfg)
     assert 0.0 <= result["val_r10"] <= 1.0
     for split, n in (("val", 9), ("test", 27)):
-        path = prediction_path(tmp_path / "out" / "preds", cfg.method, 0, split, cfg.condition)
+        (condition,) = conditions_of(cfg)
+        path = prediction_path(tmp_path / "out" / "preds", cfg.method, 0, split, condition)
         predictions = load_predictions(path)
         assert len(predictions.segment_ids) == n and predictions.n_hypotheses == 2
     assert (tmp_path / "out" / "ckpt" / cfg.method / "seed0.pt").exists()

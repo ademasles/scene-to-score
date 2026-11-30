@@ -129,16 +129,31 @@ def run_seed(
     video_condition: str = "video_only",
     text_condition: str = "text_only",
     out_condition: str = "both",
+    reuse_alpha: bool = False,
     splits: Sequence[str] = ("val", "test"),
     alphas: Sequence[float] = ALPHAS,
 ) -> float:
-    """Choose alpha on val, write the combined predictions of every split, return alpha."""
+    """Choose alpha on val, write the combined predictions of every split, return alpha.
+
+    With ``reuse_alpha`` the alpha already chosen for this method and seed (``alpha.json``) is
+    used instead: the ``text_shuffled`` ablation keeps the alpha of the real texts.
+    """
+    out_val = prediction_path(preds_dir, out_method, seed, "val", out_condition)
+    alpha_file = out_val.with_name("alpha.json")
     v_path = prediction_path(preds_dir, video_method, seed, "val", video_condition)
     t_path = prediction_path(preds_dir, text_method, seed, "val", text_condition)
     pair = (load_predictions(v_path), load_predictions(t_path))
     ids, z_v, z_t = _aligned(*pair, v_path, t_path)
-    alpha, scores = select_alpha(z_v, z_t, load_targets(features_dir, "val", ids), ids, alphas)
-    log.info("seed %d: alpha=%.1f, val R@10 by alpha: %s", seed, alpha, scores)
+    if reuse_alpha:
+        alpha = float(json.loads(alpha_file.read_text())["alpha"])
+        log.info("seed %d: alpha=%.1f, reused", seed, alpha)
+    else:
+        targets = load_targets(features_dir, "val", ids)
+        alpha, scores = select_alpha(z_v, z_t, targets, ids, alphas)
+        log.info("seed %d: alpha=%.1f, val R@10 by alpha: %s", seed, alpha, scores)
+        info = {"alpha": alpha, "val_r10_by_alpha": {str(a): s for a, s in scores.items()}}
+        alpha_file.parent.mkdir(parents=True, exist_ok=True)
+        alpha_file.write_text(json.dumps(info, indent=2) + "\n")
 
     for split in splits:
         v_path = prediction_path(preds_dir, video_method, seed, split, video_condition)
@@ -150,10 +165,6 @@ def run_seed(
         ids, z_v, z_t = _aligned(*pair, v_path, t_path)
         out = prediction_path(preds_dir, out_method, seed, split, out_condition)
         save_predictions(out, Predictions(segment_ids=ids, z_hat=combine(z_v, z_t, alpha)))
-    info = {"alpha": alpha, "val_r10_by_alpha": {str(a): s for a, s in scores.items()}}
-    out_val = prediction_path(preds_dir, out_method, seed, "val", out_condition)
-    out_val.parent.mkdir(parents=True, exist_ok=True)
-    out_val.with_name("alpha.json").write_text(json.dumps(info, indent=2) + "\n")
     return alpha
 
 
@@ -170,6 +181,7 @@ def main(cfg: DictConfig) -> None:
             video_condition=cfg.video_condition,
             text_condition=cfg.text_condition,
             out_condition=cfg.out_condition,
+            reuse_alpha=cfg.reuse_alpha,
             splits=list(cfg.splits),
         )
 

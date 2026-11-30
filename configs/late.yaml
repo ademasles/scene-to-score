@@ -12,6 +12,9 @@ out_method: late
 video_condition: video_only
 text_condition: text_only
 out_condition: both
+# Keep the alpha already chosen with the real texts:
+#   just late text_condition=text_shuffled out_condition=text_shuffled reuse_alpha=true
+reuse_alpha: false
 seeds: [0, 1, 2]
 splits: [val, test]
 preds_dir: outputs/preds
