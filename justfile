@@ -97,3 +97,8 @@ extract-external *ARGS:
 # C4: predict on the external cache and write the same retrieval table as C3.
 predict-external *ARGS:
     uv run python -m scene_to_score.predict_external {{ARGS}}
+
+# Demo: an unseen mp4 in, the same video with generated music out, e.g.
+# `just demo input=clip.mp4 checkpoint=outputs/ckpt/video_only-vjepa2/seed0.pt`
+demo *ARGS:
+    uv run python -m scene_to_score.demo {{ARGS}}
