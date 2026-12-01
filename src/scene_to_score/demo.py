@@ -2,10 +2,11 @@
 
 The video is cut into ``segment_s`` windows (the last one is moved back so that it ends with the
 video); each window is encoded by the frozen video encoder, the trained predictor maps it to a
-CLAP vector, and MusicLDM turns each vector into ``segment_s`` seconds of music. The pieces are
-joined with a short crossfade and muxed over the picture with ffmpeg (the original sound track is
-dropped). With ``retrieve_k > 0`` the real training music closest to each prediction is also cut
-out, as a reference to listen to.
+CLAP vector, and MusicLDM turns each vector into the music of its stretch of the video. The pieces
+are joined with a short crossfade and muxed over the picture with ffmpeg (the original sound track
+is dropped). The predictor sees the picture only: a video + text fusion runs on its null text.
+With ``retrieve_k > 0`` the real training music closest to each prediction is also cut out, as a
+reference to listen to.
 """
 
 import json
@@ -35,6 +36,8 @@ log = logging.getLogger(__name__)
 
 # MusicLDM's vocoder needs a few seconds; shorter pieces are generated longer and trimmed.
 MIN_GENERATE_S = 2.5
+# A shorter rest (a 10.01 s video) gets no window of its own: the last piece of music covers it.
+MIN_TAIL_S = 1.0
 
 
 def video_duration(path: Path) -> float:
@@ -47,16 +50,20 @@ def video_duration(path: Path) -> float:
     raise ValueError(f"{path}: unknown duration")
 
 
-def windows(duration_s: float, segment_s: float) -> list[tuple[float, float]]:
+def windows(
+    duration_s: float, segment_s: float, min_tail_s: float = 0.0
+) -> list[tuple[float, float]]:
     """Windows of ``segment_s`` covering the video; the last ends with it (it may overlap).
 
-    A video shorter than one window gives a single, shorter window.
+    A video shorter than one window gives a single, shorter window. A rest shorter than
+    ``min_tail_s`` adds no window: the last one moves instead, which leaves a gap that short
+    before it.
     """
     if duration_s <= 0:
         raise ValueError("empty video")
     if duration_s <= segment_s:
         return [(0.0, duration_s)]
-    n = int(np.ceil(duration_s / segment_s - 1e-6))
+    n = max(1, int(np.ceil((duration_s - min_tail_s) / segment_s - 1e-6)))
     starts = [i * segment_s for i in range(n - 1)] + [duration_s - segment_s]
     return [(start, start + segment_s) for start in starts]
 
@@ -113,6 +120,8 @@ def join(
     """
     total = round(spans[-1][1] * rate)
     fade = round(fade_s * rate)
+    if len(spans) > 1 and round((spans[-1][1] - spans[-1][0]) * rate) < fade:
+        raise ValueError(f"the last stretch {spans[-1]} is shorter than the {fade_s:g} s crossfade")
     out = np.zeros(total, dtype=np.float32)
     ramp = np.sin(np.linspace(0, np.pi / 2, fade, endpoint=False, dtype=np.float32))
     for w, (piece, (start, end)) in enumerate(zip(pieces, spans, strict=True)):
@@ -150,53 +159,63 @@ def cut_segment(ossl_dir: Path, segment_id: str, segment_s: float) -> tuple[np.n
 
 
 def mux(video: Path, music: Path, out: Path) -> bool:
-    """Replace the sound of ``video`` by ``music``; False if ffmpeg is missing."""
+    """Replace the sound of ``video`` by ``music``, keeping every frame; False without ffmpeg."""
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         log.warning("ffmpeg not found: only the wav file is written")
         return False
     subprocess.run(
-        [ffmpeg, "-y", "-loglevel", "error", "-i", str(video), "-i", str(music),
-         "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-shortest", str(out)],
+        [ffmpeg, "-nostdin", "-y", "-loglevel", "error", "-i", str(video), "-i", str(music),
+         "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", str(out)],
         check=True,
     )  # fmt: skip
     return True
 
 
-def load_predictor(checkpoint: Path, d_video: int, device: torch.device) -> tuple[Predictor, Any]:
-    state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+def read_checkpoint(checkpoint: Path) -> tuple[dict[str, torch.Tensor], DictConfig]:
+    """Weights and training config; refuses a model the demo cannot run."""
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True)
     if "config" not in state:
         raise ValueError(f"{checkpoint} has no config: retrain with the current train.py")
     cfg = cast(DictConfig, OmegaConf.create(state["config"]))
     cfg.setdefault("fusion_dropout", 0.0)  # checkpoints written before #14
+    if cfg.fusion == "text_only":
+        raise ValueError(f"{checkpoint} is a text-only model: the demo needs one that reads video")
+    return state["state_dict"], cfg
+
+
+def load_predictor(
+    checkpoint: Path, d_video: int, device: torch.device
+) -> tuple[Predictor, DictConfig]:
+    weights, cfg = read_checkpoint(checkpoint)
     d_text = None
     if cfg.fusion in NULL_TEXT_FUSIONS:
-        d_text = int(state["state_dict"]["fusion.null_text.token"].shape[0])
-    elif cfg.fusion == "text_only":
-        raise ValueError(f"{checkpoint} is a text-only model: the demo needs one that reads video")
+        d_text = int(weights["fusion.null_text.token"].shape[0])
     model = build(cfg, d_video, d_text)
-    model.load_state_dict(state["state_dict"])
+    model.load_state_dict(weights)
     return model.to(device).eval(), cfg
 
 
-@hydra.main(version_base=None, config_path="../../configs", config_name="demo")
-def main(cfg: DictConfig) -> None:
+def run(cfg: DictConfig, out_dir: Path) -> dict[str, Any]:
+    """Score ``cfg.input`` into ``out_dir``; returns what is written to ``demo.json``."""
     seed_everything(cfg.seed)
-    out_dir = Path(HydraConfig.get().runtime.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
     video = Path(cfg.input)
     device = pick_device(cfg.device)
     duration = video_duration(video)
-    spans = windows(duration, cfg.data.segment_s)
+    segment_s = float(cfg.data.segment_s)
+    min_tail_s = min(max(MIN_TAIL_S, float(cfg.crossfade_s)), segment_s / 2)
+    spans = windows(duration, segment_s, min_tail_s)
     log.info("%s: %.1f s, %d windows", video, duration, len(spans))
 
-    state = torch.load(cfg.checkpoint, map_location="cpu", weights_only=False)
-    encoder_name = state["config"]["video_encoder"]
+    _, train_cfg = read_checkpoint(Path(cfg.checkpoint))  # refused before the GPU work
+    encoder_name = str(train_cfg.video_encoder)
     encoder = load_encoder(encoder_name, device, half=cfg.half)
     timings: dict[str, float] = {}
     t0 = time.perf_counter()
     tokens = encode_windows(encoder, video, spans, cfg.n_frames)
     timings["encode_s"] = time.perf_counter() - t0
-    model, train_cfg = load_predictor(Path(cfg.checkpoint), tokens.shape[-1], device)
+    model, _ = load_predictor(Path(cfg.checkpoint), tokens.shape[-1], device)
     z = predict(model, tokens, device)
     timings["encode_and_predict_s"] = time.perf_counter() - t0
     del encoder
@@ -239,6 +258,12 @@ def main(cfg: DictConfig) -> None:
         report["output"] = str(out_dir / f"{video.stem}_scored.mp4")
     (out_dir / "demo.json").write_text(json.dumps(report, indent=2) + "\n")
     log.info("done: %s", out_dir)
+    return report
+
+
+@hydra.main(version_base=None, config_path="../../configs", config_name="demo")
+def main(cfg: DictConfig) -> None:
+    run(cfg, Path(HydraConfig.get().runtime.output_dir))
 
 
 if __name__ == "__main__":

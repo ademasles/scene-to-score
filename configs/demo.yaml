@@ -1,5 +1,5 @@
 # Demo: score an unseen video with a trained predictor, e.g.
-#   just demo input=star_wars.mp4 checkpoint=outputs/ckpt/video_only-vjepa2/seed0.pt
+#   just demo input=clip.mp4 checkpoint=outputs/ckpt/video_only-vjepa2/seed0.pt
 defaults:
   - paths: default
   - data: ossl_v2
