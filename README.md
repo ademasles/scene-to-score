@@ -132,6 +132,23 @@ spaces and punctuation ("Star-Wars", "star_wars_iv" and "STAR WARS" are all excl
 `max_scenes` takes scenes one film at a time (films in a seeded order), so a 100-scene subset
 covers as many films as possible.
 
+## Demo
+
+`just demo` scores an unseen mp4 with a trained predictor and MusicLDM. It needs the checkpoint of a
+model that reads video, the training music cache (`data/features/music/clap`) and the OSSL-v2
+training audio for the nearest-music references (`retrieve_k=0` skips both), and `ffmpeg` to write
+the mp4 (without it, only the wav is written).
+
+```bash
+just demo input=clip.mp4 checkpoint=outputs/ckpt/video_only-vjepa2/seed0.pt
+```
+
+`notebooks/demo.ipynb` does the same step by step and plays the results: run `just kernel` once, open
+it with the `scene-to-score` kernel, fill in the first cell and *Run all*.
+
+The output folder holds `music.wav`, `<clip>_scored.mp4`, `nearest_*.wav` and `demo.json`. Keep
+copyrighted clips and their outputs on your machine.
+
 ## Conventions
 
 - Dependencies: `uv add <package>`, dev tools: `uv add --dev <package>`. Never `pip install`.
