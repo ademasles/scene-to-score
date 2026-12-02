@@ -1,5 +1,11 @@
 # scene-to-score project plan
 
+> **Historical document.** This is the plan of 15 October 2026, kept as written. The project then
+> added the film's text as a second input modality, with three fusions and their ablations; ran
+> on a 500-film subset on a laptop GPU; and dropped the generative objective, the listening test
+> and the out-of-domain run. What was done and measured is in the [README](../README.md) and
+> [results.md](results.md).
+
 Version of 15 October 2026. Working assumption: six weeks, three or four people. To be adjusted
 once the deadline and the group size are fixed.
 
