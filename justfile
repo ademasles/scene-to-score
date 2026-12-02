@@ -81,6 +81,11 @@ ablate-text fusion encoder *ARGS:
 evaluate *ARGS:
     uv run python -m scene_to_score.evaluate {{ARGS}}
 
+# Paired film-bootstrap differences and R@10 without some films, e.g.
+# `just compare 'pairs=[[early-vjepa2:both,video_only-vjepa2:video_only]]'`
+compare *ARGS:
+    uv run python -m scene_to_score.compare {{ARGS}}
+
 # Random, mean-music, untrained CLAP-text, and nearest-training-video references, e.g.
 # `just baselines video_encoder=vjepa2-large text_variant=full`
 baselines *ARGS:

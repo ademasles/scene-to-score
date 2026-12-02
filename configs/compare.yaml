@@ -1,0 +1,21 @@
+# Paired comparisons of methods on between-film R@10, and R@10 with films left out, e.g.
+#   just compare 'pairs=[[early-vjepa2:both,video_only-vjepa2:video_only]]'
+#   just compare split=test confirm_test=true 'exclude_movies=[858]' \
+#     'methods=[early-vjepa2:both]' 'pairs=[[early-vjepa2:both,early-vjepa2:text_shuffled]]'
+defaults:
+  - paths: default
+  - _self_
+
+split: val                  # val | test
+confirm_test: false         # reading test scores: say so explicitly
+methods: []                 # <method>:<condition> scored on their own
+pairs: []                   # [a, b] pairs: R@10 of a minus b on the same clips
+exclude_movies: []          # films removed from queries and candidates, e.g. duplicates
+n_boot: 5000                # film-bootstrap draws
+seed: 0
+preds_dir: outputs/preds
+out_dir: outputs/eval
+
+hydra:
+  run:
+    dir: outputs/compare/${now:%Y-%m-%d}/${now:%H-%M-%S}
