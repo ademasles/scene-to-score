@@ -1,4 +1,4 @@
-# A4/B3: train a fusion + head on cached features (contract 1.6), e.g.
+# Train a fusion + head on cached features, e.g.
 #   just train video_encoder=vjepa2-large objective=cosine method=video_only-vjepa2-cos
 #   just train fusion=early extra_conditions=[video_only,text_shuffled] \
 #     method=early-dinov2-full
@@ -8,7 +8,7 @@ defaults:
   - _self_
 
 method: video_only-dinov2   # names outputs/preds/<method>/ and outputs/ckpt/<method>/
-condition: auto             # contract 1.5 condition written; auto = from the inputs read
+condition: auto             # condition written; auto = from the inputs read
 # Other conditions written from the same trained model: video_only (null text, early and
 # cross_attn only), text_shuffled (texts swapped between movies). text_only is the output of
 # the text_only fusion itself.
@@ -25,7 +25,7 @@ d_h: 1024
 hidden: 1024
 dropout: 0.1
 
-# Protocol 1.6
+# Training protocol
 lr: 3.0e-4
 weight_decay: 1.0e-2
 batch_size: 512

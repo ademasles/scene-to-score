@@ -1,4 +1,4 @@
-"""B2 tests: shapes, padding invariance, modality dropout and null text, on CPU, random data."""
+"""Fusions: shapes, padding invariance, modality dropout and null text, on CPU, random data."""
 
 import pytest
 import torch

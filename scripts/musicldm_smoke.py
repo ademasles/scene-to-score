@@ -1,4 +1,4 @@
-"""A2 smoke test: MusicLDM conditioned on CLAP audio vectors through ``prompt_embeds``.
+"""Smoke test: MusicLDM conditioned on CLAP audio vectors through ``prompt_embeds``.
 
 For a few test clips, one movie at a time, embed the real music (middle segment) with
 MusicLDM's own CLAP, generate 10 s from that vector, and also from the mean of ``n_mean``

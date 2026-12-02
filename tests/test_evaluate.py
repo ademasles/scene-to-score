@@ -1,4 +1,4 @@
-"""C3 tests: metrics on constructed cases, aggregation, baselines and the test guard (CPU)."""
+"""Evaluation: metrics on constructed cases, aggregation, baselines and the test guard (CPU)."""
 
 from pathlib import Path
 

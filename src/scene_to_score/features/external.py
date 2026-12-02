@@ -1,4 +1,4 @@
-"""C4: audit and extract manifest-backed out-of-domain scenes."""
+"""Audit and extract manifest-backed out-of-domain scenes."""
 
 import json
 import logging

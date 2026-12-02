@@ -1,4 +1,4 @@
-# C3: score every prediction file, or write the reference predictions (mode=baselines).
+# Score every prediction file, or write the reference predictions (mode=baselines).
 #   just evaluate                              # validation, every method under preds_dir
 #   just evaluate split=test confirm_test=true # once, at the end
 #   just baselines video_encoder=vjepa2-large text_variant=full

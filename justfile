@@ -35,66 +35,66 @@ kernel:
 download *ARGS:
     uv run python -m scene_to_score.data.download {{ARGS}}
 
-# Create the fixed validation-film list and print the C1 dataset audit.
+# Create the fixed validation-film list and print the dataset audit.
 make-split *ARGS:
     uv run python -m scene_to_score.data.split {{ARGS}}
 
-# A2: MusicLDM from CLAP audio vectors; writes wav files and summary.json under outputs/
+# MusicLDM from CLAP audio vectors; writes wav files and summary.json under outputs/
 musicldm-smoke *ARGS:
     uv run python scripts/musicldm_smoke.py {{ARGS}}
 
-# A3: cache video tokens, e.g. `just extract-video encoder=vjepa2-large max_segments=100`
+# Cache video tokens, e.g. `just extract-video encoder=vjepa2-large max_segments=100`
 extract-video *ARGS:
     uv run python -m scene_to_score.features.video {{ARGS}}
 
-# B1: CLAP text vectors and hidden states of the films, one folder per variant, e.g.
+# CLAP text vectors and hidden states of the films, one folder per variant, e.g.
 # `just extract-text 'variants=[full]' max_films=50`
 extract-text *ARGS:
     uv run python -m scene_to_score.features.text {{ARGS}}
 
-# A4: train one model, e.g. `just train fusion=early method=early-dinov2-full`
+# Train one model, e.g. `just train fusion=early method=early-dinov2-full`
 train *ARGS:
     uv run python -m scene_to_score.train {{ARGS}}
 
-# C2: CLAP audio vectors of the music (the targets), same subset as the video, e.g.
+# CLAP audio vectors of the music (the targets), same subset as the video, e.g.
 # `just extract-music data.n_train_movies=400 data.n_test_movies=100`
 extract-music *ARGS:
     uv run python -m scene_to_score.features.music {{ARGS}}
 
-# B2: late fusion of the video-only and text-only predictions (no training), e.g.
+# Late fusion of the video-only and text-only predictions (no training), e.g.
 # `just late seeds=[0]`
 late *ARGS:
     uv run python -m scene_to_score.late {{ARGS}}
 
-# B3: regular, video_only and text_shuffled predictions of a fusion, 3 seeds. Pass the best lr and
+# Regular, video_only and text_shuffled predictions of a fusion, 3 seeds. Pass the best lr and
 # weight decay of the grid, e.g. `just ablate-conditions early dinov2-large lr=3e-4`
 ablate-conditions fusion encoder *ARGS:
     set -e; for s in 0 1 2; do uv run python -m scene_to_score.train fusion={{fusion}} video_encoder={{encoder}} 'extra_conditions=[video_only,text_shuffled]' seed=$s method={{fusion}}-{{encoder}}-full {{ARGS}}; done
 
-# B3: text variants of the best fusion, 3 seeds each. All of them read the pooled text (only `full`
+# Text variants of the best fusion, 3 seeds each. All of them read the pooled text (only `full`
 # has tokens), so that the variants differ by the text alone.
 ablate-text fusion encoder *ARGS:
     set -e; for v in full noyear genres synopsis; do for s in 0 1 2; do uv run python -m scene_to_score.train fusion={{fusion}} video_encoder={{encoder}} text_variant=$v text_input=pooled seed=$s method={{fusion}}-{{encoder}}-$v-pooled {{ARGS}}; done; done
 
-# C3: score every prediction file (mean ± std over seeds), e.g. `just evaluate` on val, and
+# Score every prediction file (mean ± std over seeds), e.g. `just evaluate` on val, and
 # `just evaluate split=test confirm_test=true` once at the end; writes outputs/eval/<split>.md
 evaluate *ARGS:
     uv run python -m scene_to_score.evaluate {{ARGS}}
 
-# C3: random, mean-music, untrained CLAP-text, and nearest-training-video references, e.g.
+# Random, mean-music, untrained CLAP-text, and nearest-training-video references, e.g.
 # `just baselines video_encoder=vjepa2-large text_variant=full`
 baselines *ARGS:
     uv run python -m scene_to_score.evaluate mode=baselines {{ARGS}}
 
-# C4: audit local external media before feature extraction; input is a manifest CSV.
+# Audit local external media before feature extraction; input is a manifest CSV.
 audit-external *ARGS:
     uv run python -m scene_to_score.features.external mode=audit {{ARGS}}
 
-# C4: extract music targets, video tokens and text features for every scene in the manifest.
+# Extract music targets, video tokens and text features for every scene in the manifest.
 extract-external *ARGS:
     uv run python -m scene_to_score.features.external mode=extract {{ARGS}}
 
-# C4: predict on the external cache and write the same retrieval table as C3.
+# Predict on the external cache and write the same retrieval table as `evaluate`.
 predict-external *ARGS:
     uv run python -m scene_to_score.predict_external {{ARGS}}
 

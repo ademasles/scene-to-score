@@ -1,4 +1,4 @@
-"""C2: CLAP audio vectors of the music, the regression targets.
+"""CLAP audio vectors of the music, the regression targets.
 
 Each 10 s segment of a clip's wav file is embedded with MusicLDM's own CLAP (its
 ``text_encoder``, a full ClapModel, and its ``feature_extractor``), so the targets live in the

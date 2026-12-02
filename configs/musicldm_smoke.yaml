@@ -1,4 +1,4 @@
-# A2: does MusicLDM produce sensible music from a CLAP *audio* vector? Run with
+# Does MusicLDM produce sensible music from a CLAP *audio* vector? Run with
 # `just musicldm-smoke`; listen to the wav files in the run directory.
 defaults:
   - paths: default
