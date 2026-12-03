@@ -1,15 +1,15 @@
-"""B2: late fusion of two sets of predictions. No module, no training.
+"""Late fusion of two sets of predictions. No module, no training.
 
 ``z_hat = normalise(alpha * z_hat_video + (1 - alpha) * z_hat_text)``, with ``alpha`` taken on a
 grid from 0 to 1 in steps of 0.1 and chosen on the validation split (best R@10 of the combined
 prediction against the real music vectors). One ``alpha`` per seed; the video-only and text-only
-predictions of the same seed are combined, then written in format 1.5 under the method
+predictions of the same seed are combined, then written in the prediction format under the method
 ``out_method`` for ``val`` and ``test``.
 
 Predictions read: ``<preds_dir>/<video_method>/seed<k>/<split>_<video_condition>.npz`` and
 ``<preds_dir>/<text_method>/seed<k>/<split>_<text_condition>.npz``. Targets: the validation films
 are held out of the train cache, so their music vectors are read from
-``<features_dir>/music/clap/train_{ids.txt,z.npy}`` (format 1.3). Alpha is chosen with the R@10
+``<features_dir>/music/clap/train_{ids.txt,z.npy}`` (cache format). Alpha is chosen with the R@10
 of training (middle segment of each clip, cross-film), so it matches the reported metric.
 """
 

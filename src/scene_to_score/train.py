@@ -1,11 +1,11 @@
-"""Train a fusion + head on cached features and write predictions (contract 1.4 to 1.6).
+"""Train a fusion + head on cached features and write predictions.
 
 Run with ``just train``. Fusions: ``video_mean`` (masked mean of the video tokens, the original
 VideoOnly reference) and, from ``fusion.py``, ``video_only``, ``text_only``, ``early`` and
 ``cross_attn``. The text comes from the film-level cache ``text/clap-<text_variant>/`` (split
 ``movies``); a segment uses the text of its movie.
 
-Conditions (contract 1.5): ``both`` is the real text, ``video_only`` forces the null text,
+Conditions: ``both`` is the real text, ``video_only`` forces the null text,
 ``text_shuffled`` gives every movie the text of another movie of the same split (the same swap
 for every training seed). ``condition=auto`` names the condition from the inputs the model reads.
 ``extra_conditions`` writes more prediction files from the same trained model. Conditions that
@@ -91,7 +91,7 @@ SHUFFLE_SEED = 0  # text_shuffled: the same swap of texts for every training see
 
 
 def available_conditions(fusion: str, text_variant: str, video_encoder: str) -> set[str]:
-    """Contract 1.5 conditions a model can be run under, from what it reads."""
+    """Conditions a model can be run under, from what it reads."""
     gray = {"gray"} if video_encoder.endswith("-gray") else set()
     noyear = {"noyear"} if text_variant == "noyear" else set()
     if fusion == "text_only":
@@ -304,7 +304,7 @@ def predict_condition(
     condition: str,
     fusion: str,
 ) -> torch.Tensor:
-    """Predictions under a contract 1.5 condition (see :func:`conditions_of`).
+    """Predictions under a condition (see :func:`conditions_of`).
 
     A video-only fusion reads no text: only its own outputs (``video_only``, ``gray``) exist.
     ``text_only`` is the output of the TextOnly model itself: a fusion trained with both

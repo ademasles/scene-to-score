@@ -1,4 +1,4 @@
-"""Prediction head (interface 1.4): fused features h (B x d_h) -> z_hat on the unit sphere."""
+"""Prediction head: fused features h (B x d_h) -> z_hat on the unit sphere."""
 
 import torch
 import torch.nn.functional as F

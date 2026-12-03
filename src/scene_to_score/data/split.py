@@ -98,7 +98,7 @@ def audit_report(
     segment_s: float,
     hop_s: float,
 ) -> str:
-    """Return a concise Markdown audit note suitable for the C1 pull request."""
+    """Return a concise Markdown audit note suitable for a pull request."""
     _validate_metadata_splits(splits, metadata)
 
     missing_description = sum(not row["imdb_description"].strip() for row in metadata.values())

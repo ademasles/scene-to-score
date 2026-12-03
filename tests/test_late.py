@@ -1,4 +1,4 @@
-"""B2 tests: late fusion of predictions, on small constructed cases (CPU, tmp_path)."""
+"""Late fusion of predictions, on small constructed cases (CPU, tmp_path)."""
 
 import json
 from pathlib import Path

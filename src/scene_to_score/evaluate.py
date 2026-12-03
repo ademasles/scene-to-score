@@ -1,4 +1,4 @@
-"""C3: common evaluation of every prediction file (format 1.5), and reference predictions.
+"""Common evaluation of every prediction file (``predictions.py``), and reference predictions.
 
 Run with ``just evaluate`` (validation) or ``just evaluate split=test confirm_test=true`` once,
 at the end. Every ``<preds_dir>/<method>/seed<k>/<split>_<condition>.npz`` is scored against the

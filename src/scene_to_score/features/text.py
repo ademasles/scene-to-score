@@ -1,4 +1,4 @@
-"""B1: CLAP text features of the films, one cache folder per text variant.
+"""CLAP text features of the films, one cache folder per text variant.
 
 Each film gets a short text built from ``metadata.csv`` with a fixed template (no title):
 ``Genres: {genres}. Year: {year}. Synopsis: {imdb_description}``. A missing field disappears
@@ -6,7 +6,8 @@ from the text. Four variants (``full``, ``noyear``, ``genres``, ``synopsis``) ar
 text tower of MusicLDM's CLAP, the same model as the music target, so text and music vectors live
 in one space.
 
-Per variant, ``${paths.features_dir}/text/clap-<variant>/`` holds (format 1.3, one row per film):
+Per variant, ``${paths.features_dir}/text/clap-<variant>/`` holds, in the ``features/cache.py``
+format with one row per film:
 
 - ``movies_ids.txt``: one ``movie_id`` per line (text is per film, so the split is ``movies``);
 - ``movies_pooled.npy``: the final CLAP vector, float16 (N, 512), L2-normalised;
@@ -243,7 +244,7 @@ def write_cache(
     keep_tokens: bool = True,
 ) -> dict[str, Any]:
     """Encode ``texts`` and write ids, pooled and, with ``keep_tokens``, tokens and mask
-    (format 1.3) into ``out_dir``.
+    (cache format) into ``out_dir``.
 
     Tokens go straight to a memory-mapped file, so the full (N, L, H) array is never in memory.
     Returns the statistics for ``meta.json``.

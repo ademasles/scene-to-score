@@ -1,4 +1,4 @@
-"""B1 tests: text building, metadata reading and the cache, with a tiny random CLAP stand-in.
+"""Text features: text building, metadata reading and the cache, with a tiny random CLAP stand-in.
 
 No download and no real data: the tokenizer is a whitespace toy and the model a small random
 module with the two entry points the extraction uses (``get_text_features``, ``text_model``).

@@ -1,4 +1,4 @@
-# C4: run the selected OSSL-v2 checkpoints on an external feature cache.
+# Run the selected OSSL-v2 checkpoints on an external feature cache.
 defaults:
   - paths: default
   - _self_

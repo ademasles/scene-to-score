@@ -1,4 +1,4 @@
-# C4: out-of-domain audit and feature extraction from a local CSV manifest.
+# Out-of-domain audit and feature extraction from a local CSV manifest.
 defaults:
   - paths: default
   - _self_
@@ -11,7 +11,7 @@ features_dir: ${paths.features_dir}/${dataset}
 audit_dir: outputs/external-audit
 split_name: test
 
-# Leave max_scenes unset for V2M-Bench: C4 uses the complete benchmark.
+# Leave max_scenes unset for V2M-Bench: the complete benchmark is used.
 max_scenes: null
 exclude_titles: []
 segment_s: 10.0

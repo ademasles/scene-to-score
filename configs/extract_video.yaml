@@ -1,4 +1,4 @@
-# A3: frozen video encoders. Timing run on ~100 segments:
+# Frozen video encoders. Timing run on ~100 segments:
 #   just extract-video encoder=vjepa2-large max_segments=100 'splits=[test]'
 defaults:
   - paths: default

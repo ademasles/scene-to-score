@@ -1,4 +1,4 @@
-"""B2: fusion of video tokens and text tokens into one vector ``h`` (interface 1.4).
+"""Fusion of video tokens and text tokens into one vector ``h``.
 
 Every module maps ``(v_tok, v_mask, t_tok, t_mask)`` to ``h`` of shape (B, d_h):
 
@@ -61,7 +61,7 @@ class NullText(nn.Module):
 
 
 class Fusion(nn.Module):
-    """Base class of interface 1.4. ``d_h`` is the size of the returned vector.
+    """Base class of the fusions. ``d_h`` is the size of the returned vector.
 
     ``text_missing`` (bool, or a (B,) bool tensor) forces the null text: this is how the
     ``video_only`` condition is run on a model trained with modality dropout.

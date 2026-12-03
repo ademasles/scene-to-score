@@ -1,4 +1,4 @@
-# B2: late fusion of video-only and text-only predictions (no training).
+# Late fusion of video-only and text-only predictions (no training).
 # Run with `just late`; overrides go after the recipe name, e.g. `just late seeds=[0]`.
 defaults:
   - paths: default

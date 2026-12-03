@@ -1,4 +1,4 @@
-"""Manifest-backed scenes for C4 out-of-domain evaluation."""
+"""Manifest-backed scenes for out-of-domain evaluation."""
 
 import csv
 import logging

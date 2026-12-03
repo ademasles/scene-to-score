@@ -1,4 +1,4 @@
-"""B3 tests: text in training (movie-level bank), conditions and the text shuffle. CPU, toy data."""
+"""Training with text: movie-level bank, conditions and the text shuffle. CPU, toy data."""
 
 from pathlib import Path
 

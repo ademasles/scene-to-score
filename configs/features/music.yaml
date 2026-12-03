@@ -1,5 +1,5 @@
 # @package _global_
-# C2: CLAP audio vectors of the music, the regression targets. Run with `just extract-music`
+# CLAP audio vectors of the music, the regression targets. Run with `just extract-music`
 # and the same subset as the video, e.g.
 #   just extract-music data.n_train_movies=400 data.n_test_movies=100
 defaults:
@@ -7,7 +7,7 @@ defaults:
   - /data: ossl_v2
   - _self_
 
-# Same checkpoint as the text features (B1) and the generator (A2): subfolders text_encoder
+# Same checkpoint as the text features and the generator: subfolders text_encoder
 # (a full ClapModel) and feature_extractor.
 model_id: ucsd-reach/musicldm
 splits: [train, test]
