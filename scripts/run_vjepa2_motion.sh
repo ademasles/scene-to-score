@@ -5,7 +5,9 @@
 #
 # Steps can be run on their own: ./scripts/run_vjepa2_motion.sh extract | train | compare
 # Time the dense extraction first, it is the slow part:
-#   just extract-video encoder=vjepa2-large n_frames=64 batch_size=1 max_segments=50 'splits=[train]'
+#   just extract-video encoder=vjepa2-large n_frames=64 batch_size=1 max_segments=50 'splits=[train]' \
+#     data.n_train_movies=400 data.n_test_movies=100
+# then delete the partial cache it writes (video/vjepa2-large-64f) before the full run.
 set -euo pipefail
 
 OUT=${OUT:-outputs/vjepa2-motion}
@@ -13,7 +15,8 @@ STEP=${1:-all}
 FOLDS=5
 
 extract() {
-    local v=(encoder=vjepa2-large 'splits=[train]')
+    # The 400 training films of the main results (the default subset is 20 + 5 films).
+    local v=(encoder=vjepa2-large 'splits=[train]' data.n_train_movies=400 data.n_test_movies=100)
     just extract-video "${v[@]}" frame_order=shuffled
     just extract-video "${v[@]}" frame_order=frozen
     just extract-video "${v[@]}" grid=2
