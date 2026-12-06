@@ -59,6 +59,22 @@ training film 258, a duplicate inside OSSL-v2, and it holds half of the test hit
 test with and without it; all conclusions hold without it. See
 [docs/results.md](docs/results.md#data-leakage).
 
+## Listen
+
+Two 10 s clips of *Out West* (1918, public domain), a test film never seen in training. The
+music is generated from the video alone: V-JEPA 2 features, the InfoNCE head, then MusicLDM
+(seed 0). The original soundtrack, added by the uploader of this silent film, is on
+[YouTube](https://www.youtube.com/watch?v=1flP1bDj7vQ).
+
+https://github.com/user-attachments/assets/6ab72a9e-6b0e-414d-8694-595f60fee2df
+
+https://github.com/user-attachments/assets/0a2f6729-7c53-4f99-8c09-56e665de6de6
+
+These clips were picked among the successes: for both, the real music is the nearest of about
+2,000 candidates from other films. Only 3.3 % of test clips (seed 0, without the duplicated film)
+have their real music in the top 10, so they show what the model does when it works, not how
+often it does.
+
 ## Quick start
 
 Requirements: Linux, WSL2 or macOS on Apple silicon, with git, [uv](https://docs.astral.sh/uv/)
