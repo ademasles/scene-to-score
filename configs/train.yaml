@@ -16,7 +16,8 @@ extra_conditions: []
 video_encoder: dinov2-large # features_dir/video/<video_encoder>
 text_variant: full          # features_dir/text/clap-<text_variant>: full|noyear|genres|synopsis
 text_input: tokens          # tokens (CLAP states, full only) | pooled (final vector, 1 token)
-# video_mean | video_only | text_only | early | cross_attn (its width is d_h; 256 in fusion.py)
+# video_mean | video_attn | video_only | text_only | early | cross_attn (its width is d_h; 256 in
+# fusion.py). video_attn: attentive probe over the video tokens, with their order.
 fusion: video_mean
 fusion_dropout: 0.0         # inside the fusion; `dropout` below is the head's
 objective: infonce          # infonce | cosine
@@ -34,6 +35,8 @@ patience: 10
 seed: 0
 device: auto
 val_movies_file: splits/val_movies.txt
+stop_movies_file: null       # films for early stopping; null = the validation films
+write_test: true             # false: never read the test cache (cross-validation)
 outputs_dir: outputs
 
 hydra:
