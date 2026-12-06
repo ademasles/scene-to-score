@@ -2,7 +2,7 @@
 
 The CSV holds the official test numbers of docs/results.md: R@10 per method (mean over 3 seeds)
 and the paired film-bootstrap differences with their 95 % interval. Run with
-``uv run --with matplotlib python scripts/plot_results.py``.
+``uv run python scripts/plot_results.py`` (matplotlib is a dev dependency).
 """
 
 import csv
