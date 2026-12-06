@@ -7,6 +7,7 @@ from scene_to_score.data.split import (
     VALIDATION_SEED,
     audit_report,
     create_splits,
+    cross_split_duplicates,
     write_validation_movies,
 )
 
@@ -118,3 +119,32 @@ def test_validation_draw_is_independent_of_the_movie_subset(tmp_path: Path) -> N
 
     # about 10 % of the subset, as for an independent draw (166 * 400 / 1655 = 40)
     assert 25 <= overlap <= 65
+
+
+def test_cross_split_duplicates_are_reported_with_the_copies_to_leave_out() -> None:
+    clips = {
+        "train": [parse_clip_id(f"{m}_0_0_2000", "train") for m in (1, 2, 5)],
+        "val": [parse_clip_id("3_0_0_2000", "train")],
+        "test": [parse_clip_id("4_0_0_2000", "test")],
+    }
+    ids = {1: ("tt1", "y1"), 2: ("tt2", "y2"), 3: ("tt2", "y3"), 4: ("tt1", "y1"), 5: ("tt5", "y5")}
+    metadata = {
+        m: {
+            "split": "test" if m == 4 else "train",
+            "year": "1940",
+            "genres": "Drama",
+            "imdb_description": "A film.",
+            "youtube_description": "",
+            "imdb_id": imdb,
+            "youtube_id": youtube,
+        }
+        for m, (imdb, youtube) in ids.items()
+    }
+    part_of = {c.movie_id: part for part, cs in clips.items() for c in cs}
+
+    assert cross_split_duplicates(metadata, part_of, "imdb_id") == [[1, 4], [2, 3]]
+    assert cross_split_duplicates(metadata, part_of, "youtube_id") == [[1, 4]]
+    report = audit_report(clips, metadata, segment_s=10.0, hop_s=10.0)
+    assert "(same `imdb_id`): 2: 1/4 (train/test), 2/3 (train/val)." in report
+    assert "(same `youtube_id`): 1: 1/4 (train/test)." in report
+    assert "exclude_movies=[3,4]" in report

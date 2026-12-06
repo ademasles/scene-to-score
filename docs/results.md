@@ -103,6 +103,8 @@ which straddle its train and test splits or our validation list: 3 train-test (8
 782/1067) and 4 train-validation (204/1411, 912/1219, 1324/1640, 595/603). In our subset, two
 are present: 258/858 (train-test) and 204/1411 (train-validation).
 
+`just make-split` now lists these groups and the evaluation copies to leave out.
+
 We kept the official numbers and report the test without film 858 beside them, rather than
 retraining after having seen the test. The fix for future work is to deduplicate OSSL-v2 by film
 before splitting.
