@@ -184,8 +184,10 @@ def test_extract_frozen_frames_give_identical_tokens(tmp_path: Path) -> None:
     clip.video_path(tmp_path).parent.mkdir(parents=True)
     _write_video(clip.video_path(tmp_path), 10.0)
     segments = segment_clip(clip, 10.0, 10.0)
-    frozen, _ = extract(_dinov2(), tmp_path, segments, 4, 2, frame_order="frozen")
-    ordered, _ = extract(_dinov2(), tmp_path, segments, 4, 2)
+    frozen, _ = extract(
+        _dinov2(), tmp_path, segments, n_frames=4, batch_size=2, frame_order="frozen"
+    )
+    ordered, _ = extract(_dinov2(), tmp_path, segments, n_frames=4, batch_size=2)
     assert frozen.tokens is not None and ordered.tokens is not None
     np.testing.assert_array_equal(frozen.tokens[0], np.repeat(frozen.tokens[0, :1], 4, axis=0))
     assert not np.array_equal(ordered.tokens[0, 0], ordered.tokens[0, 1])

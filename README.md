@@ -128,7 +128,7 @@ Xet transfer is blocked, set `HF_HUB_DISABLE_XET=1`.
 | Video | 16 frames per segment. V-JEPA 2-L: patch tokens averaged over space, 8 time steps × 1,024. DINOv2-L: CLS token of each frame, 16 × 1,024 | Video encoder against a strong image encoder, same frames |
 | Text | CLAP text of the film's metadata (genres, year, synopsis), 143 tokens × 768 | OSSL-v2 publishes no subtitles or transcripts |
 | Target | CLAP audio vector of the segment's music, 512-d, from the checkpoint shipped with MusicLDM | The predicted vector can condition MusicLDM directly (`prompt_embeds`) |
-| Fusions | `video_only` (learned null text), `text_only`, `early` (pooled video and text concatenated), `cross_attn` (video queries over text, 2 layers, d = 256), `late` (α z_video + (1 − α) z_text, α chosen on validation) | Modality dropout (p = 0.3) lets every fusion run without text |
+| Fusions | `video_only` (video only, the text is not read), `text_only`, `early` (pooled video and text concatenated), `cross_attn` (video queries over text, 2 layers, d = 256), `late` (α z_video + (1 − α) z_text, α chosen on validation) | Modality dropout (p = 0.3) on a learned null text lets `early` and `cross_attn` run without text |
 | Objectives | Symmetric InfoNCE with a learned temperature; or regression, mean of $1-\cos(\hat z, z)$ | A scene admits several musics: regression is expected to average them |
 | Evaluation | Between-film R@10, R@1, R@5, median rank, MRR; seeds averaged; paired film bootstrap | Clips of a film are not independent, so films are resampled |
 
