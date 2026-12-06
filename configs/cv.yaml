@@ -1,0 +1,18 @@
+# Cross-validation by film on the training films (no test set), e.g.
+#   just cv action=folds
+#   just cv action=merge 'methods=[vj16-mean,vj16-attn]' preds_dir=outputs/vjepa2-motion/preds
+defaults:
+  - paths: default
+  - _self_
+
+action: folds               # folds | merge
+n_folds: 5
+seed: 0                     # fold draw
+folds_dir: splits/cv
+methods: []                 # merge: <name> for runs saved as <name>-fold<k>
+condition: video_only
+preds_dir: outputs/preds
+
+hydra:
+  run:
+    dir: outputs/cv/${now:%Y-%m-%d}/${now:%H-%M-%S}

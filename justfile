@@ -86,6 +86,11 @@ evaluate *ARGS:
 compare *ARGS:
     uv run python -m scene_to_score.compare {{ARGS}}
 
+# Cross-validation folds by film on the training films, and merging the folds' predictions, e.g.
+# `just cv action=folds`, then `just cv action=merge 'methods=[vj16-mean]'`
+cv *ARGS:
+    uv run python -m scene_to_score.cv {{ARGS}}
+
 # Random, mean-music, untrained CLAP-text, and nearest-training-video references, e.g.
 # `just baselines video_encoder=vjepa2-large text_variant=full`
 baselines *ARGS:
