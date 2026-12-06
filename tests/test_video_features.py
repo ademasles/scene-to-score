@@ -12,7 +12,9 @@ from scene_to_score.features.video import (
     EncoderSpec,
     VideoEncoder,
     cache_name,
+    chunks,
     extract,
+    extract_resumable,
     frame_times,
     order_frames,
     pool_tubelets,
@@ -193,6 +195,43 @@ def test_extract_frozen_frames_give_identical_tokens(tmp_path: Path) -> None:
     assert not np.array_equal(ordered.tokens[0, 0], ordered.tokens[0, 1])
 
 
+def test_chunks_keep_whole_clips() -> None:
+    clips = [parse_clip_id(f"{m}_0_0_3000", "train") for m in range(4)]
+    segments = [s for clip in clips for s in segment_clip(clip, 10.0, 10.0)]  # 3 per clip
+    sizes = [len(c) for c in chunks(segments, 4)]
+    assert sizes == [6, 6]  # never cut inside a clip
+    assert [len(c) for c in chunks(segments, 1)] == [3, 3, 3, 3]
+    assert [s for c in chunks(segments, 100) for s in c] == segments
+
+
+def test_extract_resumes_from_saved_chunks(tmp_path: Path) -> None:
+    segments = []
+    for m in range(3):
+        clip = parse_clip_id(f"{m}_0_0_2000", "train")
+        clip.video_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+        _write_video(clip.video_path(tmp_path), 20.0)
+        segments += segment_clip(clip, 10.0, 10.0)
+    parts = tmp_path / "parts"
+    args = {"chunk_segments": 2, "n_frames": 4, "batch_size": 3, "frame_order": "shuffled"}
+    full, seconds = extract_resumable(_dinov2(), tmp_path, segments, parts, **args)
+    assert full.ids == [s.segment_id for s in segments] and seconds is not None
+    assert sorted(p.name for p in parts.iterdir()) == [
+        "part00000.npz",
+        "part00001.npz",
+        "part00002.npz",
+    ]
+
+    (parts / "part00001.npz").unlink()  # a run killed before its second chunk was saved
+    resumed, _ = extract_resumable(_dinov2(), tmp_path, segments, parts, **args)
+    assert full.tokens is not None and resumed.tokens is not None
+    np.testing.assert_array_equal(resumed.tokens, full.tokens)  # same shuffles after a resume
+
+    loaded, none = extract_resumable(_dinov2(), tmp_path, segments, parts, **args)
+    assert none is None and loaded.ids == full.ids
+    other, _ = extract_resumable(_dinov2(), tmp_path, segments[2:], parts, **args)
+    assert other.ids == full.ids[2:]  # saved chunks of other segments are encoded again
+
+
 def test_cache_name_marks_every_variant() -> None:
     assert cache_name("vjepa2-large", 16, "ordered", 1, False) == "vjepa2-large"
     assert cache_name("vjepa2-large", 64, "ordered", 1, False) == "vjepa2-large-64f"
@@ -212,3 +251,4 @@ def test_extract_video_config_composes() -> None:
     assert cfg.n_frames % 2 == 0  # V-JEPA 2 tubelets of 2 frames
     assert cfg.device == "cuda"  # never fall back to the CPU silently
     assert cfg.frame_order == "ordered" and cfg.grid == 1  # the main results' features
+    assert cfg.chunk_segments > 0

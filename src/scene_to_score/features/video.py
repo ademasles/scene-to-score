@@ -20,8 +20,9 @@ torchvision. Sizes follow those processors: 256 then 224 for DINOv2, 292 then 25
 """
 
 import logging
+import shutil
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
@@ -207,7 +208,7 @@ def extract(
     batch_size: int,
     gray: bool = False,
     frame_order: str = "ordered",
-    seed: int = 0,
+    seed: int | Sequence[int] = 0,
 ) -> tuple[Features, float]:
     """Encode every segment; returns the features and the seconds spent per segment.
 
@@ -250,6 +251,95 @@ def extract(
         mask=np.ones(stacked.shape[:2], dtype=bool),
     )
     return features, seconds
+
+
+def chunks(segments: Sequence[SegmentLike], size: int) -> list[list[SegmentLike]]:
+    """Runs of whole clips with at least ``size`` segments each (the last one may be shorter)."""
+    out: list[list[SegmentLike]] = []
+    current: list[SegmentLike] = []
+    for _, group in groupby(segments, key=lambda s: s.clip.clip_id):
+        current.extend(group)
+        if len(current) >= size:
+            out.append(current)
+            current = []
+    if current:
+        out.append(current)
+    return out
+
+
+def extract_resumable(
+    encoder: VideoEncoder,
+    root: Path,
+    segments: Sequence[SegmentLike],
+    parts_dir: Path,
+    *,
+    chunk_segments: int,
+    n_frames: int,
+    batch_size: int,
+    gray: bool = False,
+    frame_order: str = "ordered",
+    seed: int = 0,
+    desc: str = "",
+) -> tuple[Features, float | None]:
+    """``extract`` chunk by chunk, each chunk saved to ``parts_dir`` as soon as it is encoded.
+
+    A killed run restarted with the same arguments loads the saved chunks and encodes only the
+    rest. Chunk k shuffles its frames with the seed ``[seed, k]``, so a resumed run gives the same
+    features as an uninterrupted one. Returns the seconds per newly encoded segment, or None when
+    every chunk was already saved.
+    """
+    parts_dir.mkdir(parents=True, exist_ok=True)
+    bar = tqdm(total=len(segments), desc=desc, unit="seg")
+
+    def counted(chunk: list[SegmentLike]) -> Iterator[SegmentLike]:
+        for segment in chunk:
+            yield segment
+            bar.update(1)
+
+    ids: list[str] = []
+    tokens: list[np.ndarray] = []
+    seconds, encoded = 0.0, 0
+    for k, chunk in enumerate(chunks(segments, chunk_segments)):
+        path = parts_dir / f"part{k:05d}.npz"
+        expected = [s.segment_id for s in chunk]
+        if path.exists():
+            with np.load(path, allow_pickle=False) as saved:
+                if saved["ids"].tolist() == expected:
+                    ids.extend(expected)
+                    tokens.append(saved["tokens"])
+                    bar.update(len(expected))
+                    continue
+            log.warning("%s holds other segments: encoding it again", path)
+        part, per_segment = extract(
+            encoder,
+            root,
+            counted(chunk),
+            n_frames=n_frames,
+            batch_size=batch_size,
+            gray=gray,
+            frame_order=frame_order,
+            seed=[seed, k],
+        )
+        assert part.tokens is not None
+        tmp = path.with_name(path.stem + ".tmp.npz")
+        np.savez(tmp, ids=np.array(part.ids), tokens=part.tokens)
+        tmp.replace(path)  # a chunk on disk is always complete
+        ids.extend(part.ids)
+        tokens.append(part.tokens)
+        seconds += per_segment * len(part.ids)
+        encoded += len(part.ids)
+        log.info("saved %s (%d segments)", path, len(part.ids))
+    bar.close()
+    if not ids:
+        raise ValueError("no segments to encode")
+    stacked = np.concatenate(tokens)
+    features = Features(
+        ids=ids,
+        pooled=stacked.mean(1, dtype=np.float32),
+        tokens=stacked,
+        mask=np.ones(stacked.shape[:2], dtype=bool),
+    )
+    return features, (seconds / encoded if encoded else None)
 
 
 def cache_name(encoder: str, n_frames: int, frame_order: str, grid: int, gray: bool) -> str:
@@ -305,14 +395,18 @@ def main(cfg: DictConfig) -> None:
         segments = segments_of(split_clips, cfg.data.segment_s, cfg.data.hop_s)
         if cfg.max_segments is not None:
             segments = segments[: cfg.max_segments]
-        features, seconds = extract(
+        parts_dir = out_dir / f".parts-{split}"
+        features, seconds = extract_resumable(
             encoder,
             root,
-            tqdm(segments, desc=f"{name} {split}", unit="seg"),
+            segments,
+            parts_dir,
+            chunk_segments=cfg.chunk_segments,
             n_frames=cfg.n_frames,
             batch_size=cfg.batch_size,
             gray=cfg.gray,
             frame_order=cfg.frame_order,
+            desc=f"{name} {split}",
         )
         info = {
             "seconds_per_segment": seconds,
@@ -320,8 +414,9 @@ def main(cfg: DictConfig) -> None:
             "partial": cfg.max_segments is not None,
         }
         write_features(out_dir, split, features, meta, split_info=info)
+        shutil.rmtree(parts_dir)
         log.info(
-            "%s %s: %d segments, tokens %s, %.3f s/segment",
+            "%s %s: %d segments, tokens %s, %s s/segment",
             name,
             split,
             len(features.ids),
