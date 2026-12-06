@@ -11,8 +11,11 @@ from scene_to_score.features.cache import read_features, write_features
 from scene_to_score.features.video import (
     EncoderSpec,
     VideoEncoder,
+    cache_name,
     extract,
     frame_times,
+    order_frames,
+    pool_tubelets,
     preprocess,
     sample_frames,
 )
@@ -83,7 +86,7 @@ def _dinov2() -> VideoEncoder:
     return VideoEncoder(Dinov2Model(config), spec, torch.device("cpu"))
 
 
-def _vjepa2() -> VideoEncoder:
+def _vjepa2(grid: int = 1) -> VideoEncoder:
     torch.manual_seed(0)
     config = VJEPA2Config(
         patch_size=8,
@@ -100,7 +103,7 @@ def _vjepa2() -> VideoEncoder:
         pred_mlp_ratio=2.0,
     )
     spec = EncoderSpec("tiny", "vjepa2", resize=36, crop=32)
-    return VideoEncoder(VJEPA2Model(config), spec, torch.device("cpu"))
+    return VideoEncoder(VJEPA2Model(config), spec, torch.device("cpu"), grid)
 
 
 @pytest.mark.parametrize(("make", "n_tokens"), [(_dinov2, 4), (_vjepa2, 2)])
@@ -121,7 +124,10 @@ def test_extract_writes_the_cache_format(tmp_path: Path) -> None:
     features, seconds = extract(_dinov2(), tmp_path, segments, n_frames=4, batch_size=2)
     assert features.ids == [s.segment_id for s in segments]
     assert features.tokens is not None and features.tokens.shape == (4, 4, 32)
-    np.testing.assert_allclose(features.pooled, features.tokens.mean(1), rtol=1e-5)
+    assert features.tokens.dtype == np.float16  # the cache dtype, kept from the first batch
+    np.testing.assert_allclose(
+        features.pooled, features.tokens.mean(1, dtype=np.float32), rtol=1e-5
+    )
     assert seconds > 0
     write_features(tmp_path / "cache", "train", features, {"encoder": "tiny"})
     assert read_features(tmp_path / "cache", "train").ids == features.ids
@@ -138,6 +144,60 @@ def test_extract_batches_clips_of_different_resolutions(tmp_path: Path) -> None:
     assert features.tokens is not None and features.tokens.shape == (2, 4, 32)
 
 
+def test_pool_tubelets_averages_each_grid_cell() -> None:
+    # 2 tubelets of 4 x 4 patches, time outermost then rows then columns, as V-JEPA 2 emits them
+    patches = torch.arange(2 * 16, dtype=torch.float32).reshape(1, 32, 1)
+    whole = pool_tubelets(patches, 1, 2, 4)
+    torch.testing.assert_close(whole.flatten(), torch.tensor([7.5, 23.5]))
+    cells = pool_tubelets(patches, 1, 2, 4, grid=2).flatten()
+    # first tubelet: top-left cell holds patches 0, 1, 4, 5, top-right 2, 3, 6, 7, ...
+    torch.testing.assert_close(cells[:4], torch.tensor([2.5, 4.5, 10.5, 12.5]))
+    torch.testing.assert_close(cells[4:], cells[:4] + 16)
+
+
+def test_order_frames_shuffles_or_freezes_a_segment() -> None:
+    frames = np.arange(8).reshape(8, 1, 1, 1)
+    rng = np.random.default_rng(0)
+    assert order_frames(frames, "ordered", rng) is frames
+    shuffled = order_frames(frames, "shuffled", rng).ravel()
+    assert sorted(shuffled) == list(range(8)) and shuffled.tolist() != list(range(8))
+    again = order_frames(frames, "shuffled", np.random.default_rng(0)).ravel()
+    np.testing.assert_array_equal(shuffled, again)  # same seed, same permutation
+    assert order_frames(frames, "frozen", rng).ravel().tolist() == [4] * 8
+    with pytest.raises(ValueError, match="frame_order"):
+        order_frames(frames, "reversed", rng)
+
+
+def test_vjepa2_grid_keeps_space_per_tubelet() -> None:
+    frames = np.random.default_rng(0).integers(0, 255, (3, 4, 48, 64, 3), dtype=np.uint8)
+    tokens = _vjepa2(grid=2)(frames)
+    assert tokens.shape == (3, 2 * 4, 32)
+    torch.testing.assert_close(tokens.reshape(3, 2, 4, 32).mean(2), _vjepa2()(frames))
+    with pytest.raises(ValueError, match="not divisible"):
+        _vjepa2(grid=3)
+    with pytest.raises(ValueError, match="only kept for V-JEPA 2"):
+        VideoEncoder(_dinov2().model, EncoderSpec("t", "dinov2", 32, 28), torch.device("cpu"), 2)
+
+
+def test_extract_frozen_frames_give_identical_tokens(tmp_path: Path) -> None:
+    clip = parse_clip_id("5_0_0_1000", "train")
+    clip.video_path(tmp_path).parent.mkdir(parents=True)
+    _write_video(clip.video_path(tmp_path), 10.0)
+    segments = segment_clip(clip, 10.0, 10.0)
+    frozen, _ = extract(_dinov2(), tmp_path, segments, 4, 2, frame_order="frozen")
+    ordered, _ = extract(_dinov2(), tmp_path, segments, 4, 2)
+    assert frozen.tokens is not None and ordered.tokens is not None
+    np.testing.assert_array_equal(frozen.tokens[0], np.repeat(frozen.tokens[0, :1], 4, axis=0))
+    assert not np.array_equal(ordered.tokens[0, 0], ordered.tokens[0, 1])
+
+
+def test_cache_name_marks_every_variant() -> None:
+    assert cache_name("vjepa2-large", 16, "ordered", 1, False) == "vjepa2-large"
+    assert cache_name("vjepa2-large", 64, "ordered", 1, False) == "vjepa2-large-64f"
+    assert cache_name("vjepa2-large", 16, "shuffled", 2, True) == "vjepa2-large-shuffled-grid2-gray"
+    assert cache_name("dinov2-large", 16, "ordered", 1, True) == "dinov2-large-gray"
+
+
 def test_extract_video_config_composes() -> None:
     from hydra import compose, initialize_config_dir
 
@@ -149,3 +209,4 @@ def test_extract_video_config_composes() -> None:
     assert cfg.encoder in ENCODERS
     assert cfg.n_frames % 2 == 0  # V-JEPA 2 tubelets of 2 frames
     assert cfg.device == "cuda"  # never fall back to the CPU silently
+    assert cfg.frame_order == "ordered" and cfg.grid == 1  # the main results' features

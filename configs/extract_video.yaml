@@ -11,6 +11,8 @@ n_frames: 16            # same frames for both encoders; V-JEPA 2 turns them int
 batch_size: 8
 max_segments: null      # cap per split, for timing runs; recorded as partial in meta.json
 gray: false             # colour ablation: writes to video/<encoder>-gray
+frame_order: ordered    # ordered | shuffled | frozen (controls): video/<encoder>-<order>
+grid: 1                 # V-JEPA 2: keep a grid x grid of spatial tokens per tubelet
 half: true
 device: cuda            # fails fast without a GPU; device=cpu to force the CPU
 

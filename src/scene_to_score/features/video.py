@@ -4,7 +4,12 @@ Both see the same ``n_frames`` frames per 10 s segment, taken at the centres of 
 bins, so that the comparison is about the encoder and not about what it sees. Stored tokens:
 
 - DINOv2: one token per frame (the layer-normed CLS, ``pooler_output``), T x d;
-- V-JEPA 2: patch tokens averaged over space, one per tubelet, T / tubelet_size x d.
+- V-JEPA 2: patch tokens averaged over space, one per tubelet, T / tubelet_size x d; with
+  ``grid`` > 1, averaged over a grid x grid partition of the image instead, so each tubelet keeps
+  grid² tokens (time outermost).
+
+Two controls change the frames, not the encoder: ``frame_order=shuffled`` permutes the frames of
+each segment, ``frame_order=frozen`` repeats its middle frame.
 
 ``pooled`` is the mean of the tokens. The audio track of the video is never read: the music
 would leak into the input.
@@ -128,9 +133,19 @@ class VideoEncoder:
     Each stack is resized on its own, so clips of different resolutions can share a batch.
     """
 
-    def __init__(self, model: nn.Module, spec: EncoderSpec, device: torch.device) -> None:
+    def __init__(
+        self, model: nn.Module, spec: EncoderSpec, device: torch.device, grid: int = 1
+    ) -> None:
         self.model = model.eval().to(device)
         self.spec = spec
+        self.grid = grid
+        self.patch_size = int(getattr(getattr(model, "config", None), "patch_size", 16))
+        if grid > 1 and spec.kind != "vjepa2":
+            raise ValueError("a spatial grid is only kept for V-JEPA 2 patch tokens")
+        if (spec.crop // self.patch_size) % grid:
+            raise ValueError(
+                f"{spec.crop // self.patch_size} patches per side: not divisible by {grid}"
+            )
         self.device = device
         self.dtype = next(model.parameters()).dtype
         self.tubelet_size = int(getattr(getattr(model, "config", None), "tubelet_size", 1))
@@ -150,16 +165,37 @@ class VideoEncoder:
         if not isinstance(self.model, VJEPA2Model):
             raise TypeError(f"expected VJEPA2Model, got {type(self.model).__name__}")
         tokens = self.model.get_vision_features(x)  # B x (T' S) x d, time outermost
-        tubelets = t // self.tubelet_size
-        return tokens.reshape(b, tubelets, -1, tokens.shape[-1]).mean(2).float()
+        return pool_tubelets(
+            tokens, b, t // self.tubelet_size, self.spec.crop // self.patch_size, self.grid
+        ).float()
 
 
-def load_encoder(name: str, device: torch.device, half: bool = True) -> VideoEncoder:
+def pool_tubelets(
+    tokens: torch.Tensor, batch: int, tubelets: int, side: int, grid: int = 1
+) -> torch.Tensor:
+    """B x (T' side²) x d patch tokens to B x (T' grid²) x d: mean over each grid cell."""
+    d = tokens.shape[-1]
+    x = tokens.reshape(batch, tubelets, grid, side // grid, grid, side // grid, d)
+    return x.mean(dim=(3, 5)).reshape(batch, tubelets * grid * grid, d)
+
+
+def order_frames(frames: np.ndarray, order: str, rng: np.random.Generator) -> np.ndarray:
+    """The frames of one segment in order, shuffled, or frozen on the middle one."""
+    if order == "ordered":
+        return frames
+    if order == "shuffled":
+        return frames[rng.permutation(len(frames))]
+    if order == "frozen":
+        return np.repeat(frames[len(frames) // 2][None], len(frames), axis=0)
+    raise ValueError(f"frame_order must be ordered, shuffled or frozen, got {order!r}")
+
+
+def load_encoder(name: str, device: torch.device, half: bool = True, grid: int = 1) -> VideoEncoder:
     from transformers import AutoModel
 
     spec = ENCODERS[name]
     dtype = torch.float16 if half and device.type == "cuda" else torch.float32
-    return VideoEncoder(AutoModel.from_pretrained(spec.model_id, dtype=dtype), spec, device)
+    return VideoEncoder(AutoModel.from_pretrained(spec.model_id, dtype=dtype), spec, device, grid)
 
 
 def extract(
@@ -170,6 +206,8 @@ def extract(
     n_frames: int,
     batch_size: int,
     gray: bool = False,
+    frame_order: str = "ordered",
+    seed: int = 0,
 ) -> tuple[Features, float]:
     """Encode every segment; returns the features and the seconds spent per segment.
 
@@ -179,10 +217,12 @@ def extract(
     tokens: list[np.ndarray] = []
     batch: list[np.ndarray] = []
     start = time.perf_counter()
+    rng = np.random.default_rng(seed)
 
     def flush() -> None:
         if batch:
-            tokens.append(encoder(batch).cpu().numpy())
+            # float16 as soon as possible: dense frames or a grid multiply the tokens
+            tokens.append(encoder(batch).cpu().numpy().astype(np.float16))
             batch.clear()
 
     for clip_id, group in groupby(segments, key=lambda s: s.clip.clip_id):
@@ -193,7 +233,7 @@ def extract(
         frames = sample_frames(clip_segments[0].clip.video_path(root), unique.tolist(), gray=gray)
         frames = frames[index]
         for i, segment in enumerate(clip_segments):
-            batch.append(frames[i * n_frames : (i + 1) * n_frames])
+            batch.append(order_frames(frames[i * n_frames : (i + 1) * n_frames], frame_order, rng))
             ids.append(segment.segment_id)
             if len(batch) == batch_size:
                 flush()
@@ -205,11 +245,25 @@ def extract(
     stacked = np.concatenate(tokens)
     features = Features(
         ids=ids,
-        pooled=stacked.mean(1),
+        pooled=stacked.mean(1, dtype=np.float32),
         tokens=stacked,
         mask=np.ones(stacked.shape[:2], dtype=bool),
     )
     return features, seconds
+
+
+def cache_name(encoder: str, n_frames: int, frame_order: str, grid: int, gray: bool) -> str:
+    """Cache folder of a variant: the plain encoder name for the default 16 ordered frames."""
+    parts = [encoder]
+    if n_frames != 16:
+        parts.append(f"{n_frames}f")
+    if frame_order != "ordered":
+        parts.append(frame_order)
+    if grid > 1:
+        parts.append(f"grid{grid}")
+    if gray:
+        parts.append("gray")
+    return "-".join(parts)
 
 
 def segments_of(clips: Iterable[Clip], segment_s: float, hop_s: float) -> list[Segment]:
@@ -229,8 +283,8 @@ def main(cfg: DictConfig) -> None:
     if device.type == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA is not available; pass device=cpu to extract on the CPU anyway")
     log.info("encoding with %s on %s", cfg.encoder, device)
-    encoder = load_encoder(cfg.encoder, device, half=cfg.half)
-    name = f"{cfg.encoder}-gray" if cfg.gray else cfg.encoder
+    encoder = load_encoder(cfg.encoder, device, half=cfg.half, grid=cfg.grid)
+    name = cache_name(cfg.encoder, cfg.n_frames, cfg.frame_order, cfg.grid, cfg.gray)
     out_dir = Path(cfg.paths.features_dir) / "video" / name
     spec = encoder.spec
     meta = {
@@ -243,6 +297,8 @@ def main(cfg: DictConfig) -> None:
         "resize": spec.resize,
         "crop": spec.crop,
         "gray": cfg.gray,
+        "frame_order": cfg.frame_order,
+        "grid": cfg.grid,
         "dtype": str(encoder.dtype),
     }
     for split, split_clips in clips.items():
@@ -256,6 +312,7 @@ def main(cfg: DictConfig) -> None:
             n_frames=cfg.n_frames,
             batch_size=cfg.batch_size,
             gray=cfg.gray,
+            frame_order=cfg.frame_order,
         )
         info = {
             "seconds_per_segment": seconds,
