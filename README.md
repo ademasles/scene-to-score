@@ -31,6 +31,11 @@ flowchart LR
 Between-film R@10 on 100 unseen test films (2,111 clips, chance 0.5 %), mean ± std over 3 seeds.
 Full tables, paired differences and diagnostics: [docs/results.md](docs/results.md).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/results-dark.svg">
+  <img alt="Test R@10 per method against chance, and paired differences with their 95 % intervals" src="docs/figures/results-light.svg">
+</picture>
+
 | Method | Validation | Test | Test without film 858 |
 |---|---|---|---|
 | Early fusion, video + text | 14.5 ± 0.6 | **5.8 ± 0.1** | **3.0 ± 0.2** |
