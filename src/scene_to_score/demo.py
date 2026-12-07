@@ -4,7 +4,7 @@ The video is cut into ``segment_s`` windows (the last one is moved back so that 
 video); each window is encoded by the frozen video encoder, the trained predictor maps it to a
 CLAP vector, and MusicLDM turns each vector into the music of its stretch of the video. The pieces
 are joined with a short crossfade and muxed over the picture with ffmpeg (the original sound track
-is dropped). The predictor sees the picture only: a video + text fusion runs on its null text.
+is dropped). The predictor sees the picture only: a video + text fusion runs on its mask token.
 With ``retrieve_k > 0`` the real training music closest to each prediction is also cut out, as a
 reference to listen to.
 """
@@ -30,7 +30,7 @@ from scene_to_score.features.cache import read_targets
 from scene_to_score.features.video import VideoEncoder, load_encoder, sample_frames
 from scene_to_score.generation import empty_text_embedding, generate, load_pipeline
 from scene_to_score.seed import pick_device, seed_everything
-from scene_to_score.train import NULL_TEXT_FUSIONS, Predictor, build
+from scene_to_score.train import MASK_TOKEN_FUSIONS, Predictor, build
 
 log = logging.getLogger(__name__)
 
@@ -90,7 +90,7 @@ def predict(model: Predictor, tokens: torch.Tensor, device: torch.device) -> tor
     null = getattr(model.fusion, "null_text", None)
     if null is None:
         z = model(tokens.to(device), mask)
-    else:  # a video + text fusion: the demo has no film text, so it runs on the null text
+    else:  # a video + text fusion: the demo has no film text, so it runs on the mask token
         t_tok = tokens.new_zeros(tokens.shape[0], 1, null.token.shape[0]).to(device)
         t_mask = torch.ones(tokens.shape[0], 1, dtype=torch.bool, device=device)
         z = model(tokens.to(device), mask, t_tok, t_mask, text_missing=True)
@@ -189,7 +189,7 @@ def load_predictor(
 ) -> tuple[Predictor, DictConfig]:
     weights, cfg = read_checkpoint(checkpoint)
     d_text = None
-    if cfg.fusion in NULL_TEXT_FUSIONS:
+    if cfg.fusion in MASK_TOKEN_FUSIONS:
         d_text = int(weights["fusion.null_text.token"].shape[0])
     model = build(cfg, d_video, d_text)
     model.load_state_dict(weights)

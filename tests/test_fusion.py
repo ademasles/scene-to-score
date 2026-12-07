@@ -1,4 +1,4 @@
-"""Fusions: shapes, padding invariance, modality dropout and null text, on CPU, random data."""
+"""Fusions: shapes, padding invariance, modality dropout and mask token, on CPU, random data."""
 
 import pytest
 import torch
@@ -7,9 +7,9 @@ from torch import Tensor
 from scene_to_score.fusion import (
     FUSIONS,
     CrossAttn,
-    Early,
     Fusion,
-    NullText,
+    MaskToken,
+    Mid,
     TextOnly,
     VideoOnly,
     build_fusion,
@@ -22,7 +22,7 @@ B, LV, LT, DV, DT, DH = 3, 4, 5, 12, 10, 16
 def make(name: str, p_text_drop: float = 0.0) -> Fusion:
     """Small models; no dropout layers, so train() and eval() differ only by modality dropout."""
     torch.manual_seed(0)
-    if name == "early":
+    if name == "mid":
         return build_fusion(name, DV, DT, d_h=DH, hidden=24, p_text_drop=p_text_drop)
     if name == "cross_attn":
         return build_fusion(name, DV, DT, d_model=DH, n_heads=4, p_text_drop=p_text_drop)
@@ -82,7 +82,7 @@ def test_unimodal_models_ignore_the_other_input() -> None:
     torch.testing.assert_close(text(v, v_mask, t, t_mask), text(other_v, v_mask, t, t_mask))
 
 
-@pytest.mark.parametrize("name", ["early", "cross_attn"])
+@pytest.mark.parametrize("name", ["mid", "cross_attn"])
 def test_both_inputs_matter_in_eval(name: str) -> None:
     model = make(name, p_text_drop=1.0).eval()
     v, v_mask, t, t_mask = batch()
@@ -91,20 +91,20 @@ def test_both_inputs_matter_in_eval(name: str) -> None:
     assert not torch.allclose(base, model(torch.randn_like(v), v_mask, t, t_mask))
 
 
-@pytest.mark.parametrize("name", ["early", "cross_attn"])
+@pytest.mark.parametrize("name", ["mid", "cross_attn"])
 def test_modality_dropout_active_in_train_and_inactive_in_eval(name: str) -> None:
     model = make(name, p_text_drop=1.0)
     v, v_mask, t, t_mask = batch()
     other_t = torch.randn_like(t)
     model.train()
-    # p = 1: every text is replaced by the null token, so the text no longer matters.
+    # p = 1: every text is replaced by the mask token, so the text no longer matters.
     torch.testing.assert_close(model(v, v_mask, t, t_mask), model(v, v_mask, other_t, t_mask))
     model.eval()
     assert not torch.allclose(model(v, v_mask, t, t_mask), model(v, v_mask, other_t, t_mask))
 
 
-@pytest.mark.parametrize("name", ["early", "cross_attn"])
-def test_video_only_condition_uses_the_null_token(name: str) -> None:
+@pytest.mark.parametrize("name", ["mid", "cross_attn"])
+def test_video_only_condition_uses_the_mask_token(name: str) -> None:
     model = make(name, p_text_drop=1.0)
     v, v_mask, t, t_mask = batch()
     model.train()
@@ -118,7 +118,7 @@ def test_video_only_condition_uses_the_null_token(name: str) -> None:
 
 
 def test_text_missing_can_target_single_examples() -> None:
-    model = make("early").eval()
+    model = make("mid").eval()
     v, v_mask, t, t_mask = batch()
     only_first = torch.tensor([True, False, False])
     mixed = model(v, v_mask, t, t_mask, text_missing=only_first)
@@ -128,9 +128,9 @@ def test_text_missing_can_target_single_examples() -> None:
     torch.testing.assert_close(mixed[1:], normal[1:])
 
 
-def test_null_text_drop_rate_and_modes() -> None:
+def test_mask_token_drop_rate_and_modes() -> None:
     torch.manual_seed(0)
-    null = NullText(DT, p=0.3)
+    null = MaskToken(DT, p=0.3)
     null.train()
     rate = null.drop_mask(4000, torch.device("cpu"), False).float().mean().item()
     assert rate == pytest.approx(0.3, abs=0.04)
@@ -138,8 +138,8 @@ def test_null_text_drop_rate_and_modes() -> None:
     assert not null.drop_mask(4000, torch.device("cpu"), False).any()
 
 
-def test_null_text_keeps_one_valid_token_and_is_learned() -> None:
-    null = NullText(DT, p=0.0)
+def test_mask_token_keeps_one_valid_token_and_is_learned() -> None:
+    null = MaskToken(DT, p=0.0)
     assert isinstance(null.token, torch.nn.Parameter) and null.token.requires_grad
     assert null.token.abs().sum() > 0  # never zeros
     assert "token" in null.state_dict()
@@ -150,10 +150,10 @@ def test_null_text_keeps_one_valid_token_and_is_learned() -> None:
     torch.testing.assert_close(tokens[:, 0], null.token.expand(B, DT))
 
 
-@pytest.mark.parametrize("name", ["early", "cross_attn"])
+@pytest.mark.parametrize("name", ["mid", "cross_attn"])
 def test_null_token_receives_gradient(name: str) -> None:
     model = make(name, p_text_drop=1.0).train()
-    assert isinstance(model, Early | CrossAttn)
+    assert isinstance(model, Mid | CrossAttn)
     model(*batch()).pow(2).sum().backward()
     grad = model.null_text.token.grad
     assert grad is not None and grad.abs().sum() > 0
@@ -165,12 +165,13 @@ def test_cross_attention_options() -> None:
         CrossAttn(DV, DT, n_layers=3)
     with pytest.raises(ValueError, match="unknown fusion"):
         build_fusion("late", DV, DT)
-    assert isinstance(build_fusion("early", DV, DT), Early)
+    assert isinstance(build_fusion("mid", DV, DT), Mid)
+    assert isinstance(build_fusion("early", DV, DT), Mid)  # earlier name, for old checkpoints
 
 
 @pytest.mark.parametrize("name", FUSIONS)
 def test_two_epochs_reduce_the_loss(name: str) -> None:
-    """A tiny cosine regression on random data: each module learns and passes gradients on."""
+    """A tiny cosine-loss fit on random data: each module learns and passes gradients on."""
     torch.manual_seed(0)
     n = 128
     v = torch.randn(n, LV, DV)

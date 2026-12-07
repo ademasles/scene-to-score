@@ -5,7 +5,7 @@ Every module maps ``(v_tok, v_mask, t_tok, t_mask)`` to ``h`` of shape (B, d_h):
 - ``v_tok`` (B, Lv, d_video) and ``v_mask`` (B, Lv): video tokens, True for a real token;
 - ``t_tok`` (B, Lt, d_text) and ``t_mask`` (B, Lt): CLAP text states, True for a real token.
 
-A missing text is never a vector of zeros: it is a learned null token (:class:`NullText`),
+A missing text is never a vector of zeros: it is a learned mask token (:class:`MaskToken`),
 used for modality dropout in ``train()`` and for the ``video_only`` condition at test time
 (``text_missing=True``). The unimodal models are fusions that ignore one input.
 """
@@ -23,11 +23,11 @@ def masked_mean(x: Tensor, mask: Tensor) -> Tensor:
     return total / keep.sum(dim=1, keepdim=True).clamp(min=1).to(x.dtype)
 
 
-class NullText(nn.Module):
-    """Learned stand-in for a missing text, with modality dropout.
+class MaskToken(nn.Module):
+    """Learned mask token standing in for a missing text, with modality dropout.
 
-    The null token lives in the text token space (``d_text``). A dropped text becomes one real
-    token (the null token) followed by masked padding, so every row keeps a valid token.
+    The mask token lives in the text token space (``d_text``). A dropped text becomes one real
+    token (the mask token) followed by masked padding, so every row keeps a valid token.
     With probability ``p`` per example, and only in ``train()``, the text is dropped.
     """
 
@@ -63,7 +63,7 @@ class NullText(nn.Module):
 class Fusion(nn.Module):
     """Base class of the fusions. ``d_h`` is the size of the returned vector.
 
-    ``text_missing`` (bool, or a (B,) bool tensor) forces the null text: this is how the
+    ``text_missing`` (bool, or a (B,) bool tensor) forces the mask token: this is how the
     ``video_only`` condition is run on a model trained with modality dropout.
     """
 
@@ -135,11 +135,12 @@ class TextOnly(Fusion):
         return self.mlp(masked_mean(t_tok, t_mask))
 
 
-class Early(Fusion):
-    """Early fusion: pooled video and pooled text concatenated, then an MLP.
+class Mid(Fusion):
+    """Mid fusion: pooled video and pooled text concatenated, then an MLP.
 
-    The pooling is a masked mean of the tokens of each modality. Modality dropout replaces
-    the text by the learned null token.
+    The two modalities meet after their frozen encoders, on pooled features, and before the
+    trained head. The pooling is a masked mean of the tokens of each modality. Modality dropout
+    replaces the text by the learned mask token.
     """
 
     def __init__(
@@ -153,7 +154,7 @@ class Early(Fusion):
     ) -> None:
         super().__init__()
         self.d_h = d_h
-        self.null_text = NullText(d_text, p_text_drop)
+        self.null_text = MaskToken(d_text, p_text_drop)  # name kept: saved checkpoints use it
         self.mlp = _mlp(d_video + d_text, hidden, d_h, dropout)
 
     def forward(
@@ -200,7 +201,7 @@ class CrossAttn(Fusion):
     """Video tokens as queries, text tokens as keys and values (1 or 2 layers, d = 256).
 
     The padding of both inputs is respected: masked text tokens get no attention, and masked
-    video tokens are left out of the final mean. Modality dropout uses the null text.
+    video tokens are left out of the final mean. Modality dropout uses the mask token.
     """
 
     def __init__(
@@ -218,7 +219,7 @@ class CrossAttn(Fusion):
         if n_layers not in (1, 2):
             raise ValueError(f"n_layers must be 1 or 2, got {n_layers}")
         self.d_h = d_model
-        self.null_text = NullText(d_text, p_text_drop)
+        self.null_text = MaskToken(d_text, p_text_drop)
         self.video_proj = nn.Linear(d_video, d_model)
         self.text_proj = nn.Linear(d_text, d_model)
         self.layers = nn.ModuleList(
@@ -243,17 +244,20 @@ class CrossAttn(Fusion):
         return self.out_norm(masked_mean(x, v_mask))
 
 
-FUSIONS = ("video_only", "text_only", "early", "cross_attn")
+FUSIONS = ("video_only", "text_only", "mid", "cross_attn")
+# Earlier name of a fusion, still accepted so that saved checkpoints and configs load.
+LEGACY_NAMES = {"early": "mid"}
 
 
 def build_fusion(name: str, d_video: int, d_text: int, **kwargs: Any) -> Fusion:
     """Build a fusion by name; extra keyword arguments go to its constructor."""
+    name = LEGACY_NAMES.get(name, name)
     if name == "video_only":
         return VideoOnly(d_video, **kwargs)
     if name == "text_only":
         return TextOnly(d_text, **kwargs)
-    if name == "early":
-        return Early(d_video, d_text, **kwargs)
+    if name == "mid":
+        return Mid(d_video, d_text, **kwargs)
     if name == "cross_attn":
         return CrossAttn(d_video, d_text, **kwargs)
     raise ValueError(f"unknown fusion {name!r}, expected one of {FUSIONS}")

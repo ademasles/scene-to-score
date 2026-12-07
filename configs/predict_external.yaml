@@ -16,7 +16,7 @@ split: test                 # an external cache only has a test split
 confirm_test: false         # scored once, with frozen settings: say so explicitly
 batch_size: 128
 # Also run the fusions on the scene descriptions (a different text from training, see
-# predict_external.py); by default they run on their null text only.
+# predict_external.py); by default they run on their mask token only.
 scene_text: false
 device: auto
 

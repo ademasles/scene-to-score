@@ -52,7 +52,7 @@ extract-video *ARGS:
 extract-text *ARGS:
     uv run python -m scene_to_score.features.text {{ARGS}}
 
-# Train one model, e.g. `just train fusion=early method=early-dinov2-full`
+# Train one model, e.g. `just train fusion=mid method=mid-dinov2-full`
 train *ARGS:
     uv run python -m scene_to_score.train {{ARGS}}
 
@@ -67,7 +67,7 @@ late *ARGS:
     uv run python -m scene_to_score.late {{ARGS}}
 
 # Regular, video_only and text_shuffled predictions of a fusion, 3 seeds. Pass the best lr and
-# weight decay of the grid, e.g. `just ablate-conditions early dinov2-large lr=3e-4`
+# weight decay of the grid, e.g. `just ablate-conditions mid dinov2-large lr=3e-4`
 ablate-conditions fusion encoder *ARGS:
     set -e; for s in 0 1 2; do uv run python -m scene_to_score.train fusion={{fusion}} video_encoder={{encoder}} 'extra_conditions=[video_only,text_shuffled]' seed=$s method={{fusion}}-{{encoder}}-full {{ARGS}}; done
 
@@ -82,7 +82,7 @@ evaluate *ARGS:
     uv run python -m scene_to_score.evaluate {{ARGS}}
 
 # Paired film-bootstrap differences and R@10 without some films, e.g.
-# `just compare 'pairs=[[early-vjepa2:both,video_only-vjepa2:video_only]]'`
+# `just compare 'pairs=[[mid-vjepa2:both,video_only-vjepa2:video_only]]'`
 compare *ARGS:
     uv run python -m scene_to_score.compare {{ARGS}}
 

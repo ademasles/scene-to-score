@@ -19,10 +19,10 @@ setting frozen beforehand.
 - **Uncertainty.** Differences between methods use a paired film bootstrap: hits are averaged
   over seeds per clip, then films are resampled with all their clips (5,000 draws). This
   interval reflects the choice of films, not the variance between seeds.
-- **Training.** AdamW, learning rate 3e-4 (1e-3 for the DINOv2 regression), weight decay 1e-4,
+- **Training.** AdamW, learning rate 3e-4 (1e-3 for the DINOv2 cosine loss), weight decay 1e-4,
   batch 512, at most 100 epochs, early stopping on validation R@10 with a patience of 10. The
   learning rate and weight decay come from a small grid on the video-only model.
-- **Hypothesis, written before the runs.** Early fusion beats video alone, and shuffling the
+- **Hypothesis, written before the runs.** Mid fusion beats video alone, and permuting the
   texts between films removes the gain.
 
 ## Main table
@@ -31,46 +31,46 @@ R@10 in %, between films.
 
 | Method | Validation | Test | Test without film 858 |
 |---|---|---|---|
-| Early fusion (video + text) | 14.5 ± 0.6 | 5.8 ± 0.1 | 3.0 ± 0.2 |
+| Mid fusion (video + text) | 14.5 ± 0.6 | 5.8 ± 0.1 | 3.0 ± 0.2 |
 | Cross-attention (video queries, text keys) | 14.9 ± 0.9 | 5.8 ± 1.0 | 2.9 ± 0.8 |
 | Late fusion (α from validation: 0.9, 0.8, 1.0) | 12.8 ± 0.6 | 5.2 ± 0.3 | 2.7 ± 0.3 |
 | Video only, V-JEPA 2, InfoNCE | 13.0 ± 0.3 | 5.2 ± 0.4 | 2.6 ± 0.2 |
 | Text only | 4.4 ± 0.3 | 2.8 ± 0.9 | 1.1 ± 0.4 |
-| Early fusion, texts shuffled between films | 10.7 ± 0.9 | 4.5 ± 0.6 | 1.9 ± 0.4 |
-| Cross-attention, texts shuffled | 9.6 ± 1.2 | 3.8 ± 1.5 | 1.7 ± 0.1 |
+| Mid fusion, texts permuted between films | 10.7 ± 0.9 | 4.5 ± 0.6 | 1.9 ± 0.4 |
+| Cross-attention, texts permuted | 9.6 ± 1.2 | 3.8 ± 1.5 | 1.7 ± 0.1 |
 | Mean of V-JEPA 2 tokens, InfoNCE | 13.1 ± 1.1 | 5.3 ± 0.2 | 2.6 ± 0.6 |
 | Mean of DINOv2 tokens, InfoNCE | 8.1 ± 0.1 | 5.2 ± 0.4 | 2.8 ± 0.3 |
-| Mean of V-JEPA 2 tokens, regression | 8.5 ± 0.7 | 3.5 ± 1.2 | 1.9 ± 0.1 |
-| Mean of DINOv2 tokens, regression | 6.5 ± 0.2 | 4.4 ± 1.4 | 1.7 ± 0.6 |
+| Mean of V-JEPA 2 tokens, cosine loss | 8.5 ± 0.7 | 3.5 ± 1.2 | 1.9 ± 0.1 |
+| Mean of DINOv2 tokens, cosine loss | 6.5 ± 0.2 | 4.4 ± 1.4 | 1.7 ± 0.6 |
 | Nearest training video (V-JEPA 2 / DINOv2) | 5.3 / 4.3 | 4.7 / 4.2 | 1.4 / 0.9 |
-| CLAP text of the film, no training | 6.9* | 0.6 | 0.6 |
+| CLAP text of the film, zero-shot | 6.9* | 0.6 | 0.6 |
 | Mean training music | 1.7 | 0.5 | 0.5 |
 | Random | 1.7 | 0.6 | 0.6 |
 | Chance | 1.6 | 0.5 | 0.5 |
 
 \* 67 % of these hits come from one film; its film-bootstrap interval is [1.3, 13.7].
 
-"Video only" is the `video_only` fusion (it does not read the text; the learned null text
-belongs to `early` and `cross_attn`);
+"Video only" is the `video_only` fusion (it does not read the text; the learned mask token
+belongs to `mid` and `cross_attn`);
 "mean of tokens" is the `video_mean` reference. Both read V-JEPA 2 and train with InfoNCE.
 
 The `evaluate` reports also give R@1, R@5, median rank, MRR, a per-film R@10 and an intra-film
-R@10. On test, early fusion has R@1 = 2.4 %, a median rank of 525 out of about 2,000
+R@10. On test, mid fusion has R@1 = 2.4 %, a median rank of 525 out of about 2,000
 candidates, and an MRR of 0.038.
 
 ## Paired differences
 
-R@10 differences in points, with their 95 % film-bootstrap interval. **Bold**: the interval
+R@10 differences in points, with their 95 % film-bootstrap interval. **Bold**: significant, the interval
 excludes 0.
 
 | Difference | Validation | Test | Test without film 858 |
 |---|---|---|---|
-| Early − video only | +1.5 [−1.3, +4.1] | +0.6 [−0.5, +1.9] | +0.4 [−0.8, +1.7] |
+| Mid − video only | +1.5 [−1.3, +4.1] | +0.6 [−0.5, +1.9] | +0.4 [−0.8, +1.7] |
 | Cross-attention − video only | +1.9 [−0.9, +5.0] | +0.6 [−0.5, +1.7] | +0.3 [−0.8, +1.4] |
-| Early − early with shuffled texts | **+3.8 [+1.5, +6.9]** | **+1.3 [+0.3, +2.7]** | **+1.1 [+0.1, +2.5]** |
-| Cross-attention − shuffled texts | **+5.3 [+2.3, +8.5]** | **+2.0 [+0.5, +3.9]** | **+1.2 [+0.2, +2.3]** |
-| Cross-attention − early | +0.4 [−2.1, +3.1] | −0.1 [−0.9, +0.6] | −0.1 [−0.9, +0.7] |
-| InfoNCE − regression (V-JEPA 2) | **+4.6 [+2.5, +6.4]** | **+1.9 [+0.1, +4.8]** | **+0.8 [+0.0, +1.5]** |
+| Mid − mid with permuted texts | **+3.8 [+1.5, +6.9]** | **+1.3 [+0.3, +2.7]** | **+1.1 [+0.1, +2.5]** |
+| Cross-attention − permuted texts | **+5.3 [+2.3, +8.5]** | **+2.0 [+0.5, +3.9]** | **+1.2 [+0.2, +2.3]** |
+| Cross-attention − mid | +0.4 [−2.1, +3.1] | −0.1 [−0.9, +0.6] | −0.1 [−0.9, +0.7] |
+| InfoNCE − cosine loss (V-JEPA 2) | **+4.6 [+2.5, +6.4]** | **+1.9 [+0.1, +4.8]** | **+0.8 [+0.0, +1.5]** |
 | V-JEPA 2 − DINOv2 (InfoNCE) | +5.0 [−1.5, +10.9] | +0.1 [−0.9, +1.3] | −0.2 [−1.0, +0.7] |
 
 ## What the results say
@@ -78,8 +78,8 @@ excludes 0.
 1. **The hypothesis is half confirmed.** The fusions read the text: with the real text they beat
    the same model given another film's text, on validation and on test. But their gain over
    video alone (+0.6 point on test) is within the noise.
-2. **Regression collapses; InfoNCE does not.** With the $1-\cos$ loss, predictions look alike:
-   their mean pairwise cosine is 0.77 on validation and 0.78 on test, against 0.51 and 0.49
+2. **The cosine loss collapses; InfoNCE does not.** With the $1-\cos$ loss, predictions look alike:
+   their mean pairwise cosine similarity is 0.77 on validation and 0.78 on test, against 0.51 and 0.49
    between the true musics. Their cosine to the target (0.66 for V-JEPA 2) is no better than
    that of the mean training music (0.68). InfoNCE spreads its predictions further than the true
    musics (pairwise cosine 0.04 to 0.07 for the video-only models) and ranks better.
@@ -98,7 +98,7 @@ excludes 0.
 
 After scoring the test set, we found that test film 858 is training film 258: the same YouTube
 video, uploaded twice in OSSL-v2. 81 % of its segments have a music within cosine 0.97 of a
-training music, and it accounts for 51 % of early fusion's test hits. Without it, the test
+training music, and it accounts for 51 % of mid fusion's test hits. Without it, the test
 R@10 of every trained model is roughly halved (the references barely move), but all the
 conclusions above stay the same.
 
@@ -148,8 +148,11 @@ just evaluate split=test confirm_test=true \
 # Paired differences (here on test, without film 858)
 just compare split=test confirm_test=true preds_dir=outputs/final/preds \
   out_dir=outputs/final/eval 'exclude_movies=[858]' \
-  'pairs=[[early-vjepa2:both,video_only-vjepa2:video_only],[early-vjepa2:both,early-vjepa2:text_shuffled],[mean-vjepa2-infonce:video_only,mean-vjepa2-cosine:video_only],[mean-vjepa2-infonce:video_only,mean-dinov2-infonce:video_only]]'
+  'pairs=[[mid-vjepa2:both,video_only-vjepa2:video_only],[mid-vjepa2:both,mid-vjepa2:text_shuffled],[mean-vjepa2-infonce:video_only,mean-vjepa2-cosine:video_only],[mean-vjepa2-infonce:video_only,mean-dinov2-infonce:video_only]]'
 ```
 
 The paired intervals above were computed with the same procedure before `just compare` existed;
 a rerun can move their bounds by a few tenths of a point, from the bootstrap draws alone.
+
+The mid fusion was called `early` until December 2026: the runs of this report were saved as
+`early-vjepa2`, and `fusion=early` still loads those checkpoints.

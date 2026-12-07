@@ -74,8 +74,8 @@ def test_compare_finds_a_better_method_and_leaves_out_a_film(tmp_path: Path) -> 
 
 
 def test_names_and_missing_predictions(tmp_path: Path) -> None:
-    assert parse_name("early-vjepa2:both") == ("early-vjepa2", "both")
+    assert parse_name("mid-vjepa2:both") == ("mid-vjepa2", "both")
     with pytest.raises(ValueError):
-        parse_name("early-vjepa2")
+        parse_name("mid-vjepa2")
     with pytest.raises(FileNotFoundError):
         method_hits(tmp_path, tmp_path, "test", "missing:both")

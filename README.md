@@ -28,7 +28,8 @@ flowchart LR
 
 ## Results
 
-Between-film R@10 on 100 unseen test films (2,111 clips, chance 0.5 %), mean ± std over 3 seeds.
+Between-film Recall@10 (R@10: is the real music among the 10 nearest of the prediction?) on 100
+unseen test films (2,111 clips, chance 0.5 %), mean ± std over 3 seeds.
 Full tables, paired differences and diagnostics: [docs/results.md](docs/results.md).
 
 <picture>
@@ -38,18 +39,18 @@ Full tables, paired differences and diagnostics: [docs/results.md](docs/results.
 
 | Method | Validation | Test | Test without film 858 |
 |---|---|---|---|
-| Early fusion, video + text | 14.5 ± 0.6 | **5.8 ± 0.1** | **3.0 ± 0.2** |
+| Mid fusion, video + text | 14.5 ± 0.6 | **5.8 ± 0.1** | **3.0 ± 0.2** |
 | Cross-attention, video + text | 14.9 ± 0.9 | **5.8 ± 1.0** | 2.9 ± 0.8 |
 | Video only (V-JEPA 2, InfoNCE) | 13.0 ± 0.3 | 5.2 ± 0.4 | 2.6 ± 0.2 |
-| Early fusion, texts shuffled between films | 10.7 ± 0.9 | 4.5 ± 0.6 | 1.9 ± 0.4 |
-| Video only, regression ($1-\cos$) | 8.5 ± 0.7 | 3.5 ± 1.2 | 1.9 ± 0.1 |
+| Mid fusion, texts permuted between films | 10.7 ± 0.9 | 4.5 ± 0.6 | 1.9 ± 0.4 |
+| Video only, cosine loss ($1-\cos$) | 8.5 ± 0.7 | 3.5 ± 1.2 | 1.9 ± 0.1 |
 | Text only | 4.4 ± 0.3 | 2.8 ± 0.9 | 1.1 ± 0.4 |
 | Chance | 1.6 | 0.5 | 0.5 |
 
 What we can claim, from paired film-bootstrap intervals:
 
-- **InfoNCE beats regression**, which collapses onto the mean music: its predictions are more alike
-  (pairwise cosine 0.78) than the real musics are (0.49).
+- **InfoNCE beats the cosine loss**, which collapses onto the mean music: its predictions are more alike
+  (pairwise cosine similarity 0.78) than the real musics are (0.49).
 - **The fusions read the text**: the real text beats another film's text (+1.3 to +2.0 points on
   test). But their gain over video alone (+0.6) is within the noise.
 - **V-JEPA 2 and DINOv2 tie on test**, although V-JEPA 2 led on the 33 validation films. A
@@ -131,7 +132,7 @@ scripts/run_final.sh
 just evaluate split=test confirm_test=true \
   preds_dir=outputs/final/preds out_dir=outputs/final/eval
 just compare split=test confirm_test=true preds_dir=outputs/final/preds \
-  out_dir=outputs/final/eval 'pairs=[[early-vjepa2:both,video_only-vjepa2:video_only]]'
+  out_dir=outputs/final/eval 'pairs=[[mid-vjepa2:both,video_only-vjepa2:video_only]]'
 ```
 
 The whole dataset is 180 GB: `just download data.n_train_movies=null data.n_test_movies=null`.
@@ -147,8 +148,8 @@ Xet transfer is blocked, set `HF_HUB_DISABLE_XET=1`.
 | Video | 16 frames per segment. V-JEPA 2-L: patch tokens averaged over space, 8 time steps × 1,024. DINOv2-L: CLS token of each frame, 16 × 1,024 | Video encoder against a strong image encoder, same frames |
 | Text | CLAP text of the film's metadata (genres, year, synopsis), 143 tokens × 768 | OSSL-v2 publishes no subtitles or transcripts |
 | Target | CLAP audio vector of the segment's music, 512-d, from the checkpoint shipped with MusicLDM | The predicted vector can condition MusicLDM directly (`prompt_embeds`) |
-| Fusions | `video_only` (video only, the text is not read), `text_only`, `early` (pooled video and text concatenated), `cross_attn` (video queries over text, 2 layers, d = 256), `late` (α z_video + (1 − α) z_text, α chosen on validation) | Modality dropout (p = 0.3) on a learned null text lets `early` and `cross_attn` run without text |
-| Objectives | Symmetric InfoNCE with a learned temperature; or regression, mean of $1-\cos(\hat z, z)$ | A scene admits several musics: regression is expected to average them |
+| Fusions | `video_only` (video only, the text is not read), `text_only`, `mid` (pooled video and text concatenated after the frozen encoders), `cross_attn` (video queries over text, 2 layers, d = 256), `late` (α z_video + (1 − α) z_text, α chosen on validation) | Modality dropout (p = 0.3): a learned mask token replaces the text, so `mid` and `cross_attn` run without it |
+| Objectives | Symmetric InfoNCE with a learned temperature; or cosine loss, mean of $1-\cos(\hat z, z)$ | A scene admits several musics: the cosine loss is expected to average them |
 | Evaluation | Between-film R@10, R@1, R@5, median rank, MRR; seeds averaged; paired film bootstrap | Clips of a film are not independent, so films are resampled |
 
 Every model trains on cached features in seconds to minutes; only the fusion and the head are
@@ -160,7 +161,7 @@ trained.
 |---|---|
 | `src/scene_to_score/data/` | OSSL-v2 index and segments (`ossl.py`), download, validation split, external manifests |
 | `src/scene_to_score/features/` | Frozen encoders and the on-disk cache: video, CLAP music, CLAP text, external scenes |
-| `src/scene_to_score/fusion.py`, `heads.py`, `losses.py` | Fusions, prediction head, InfoNCE and regression losses |
+| `src/scene_to_score/fusion.py`, `heads.py`, `losses.py` | Fusions, prediction head, InfoNCE and cosine losses |
 | `src/scene_to_score/train.py` | Training on cached features, conditions (`both`, `video_only`, `text_shuffled`) |
 | `src/scene_to_score/late.py` | Late fusion of two prediction sets |
 | `src/scene_to_score/evaluate.py`, `metrics.py`, `compare.py` | Retrieval metrics, references, paired comparisons |

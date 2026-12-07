@@ -24,7 +24,7 @@ train method=mean-vjepa2-cosine fusion=video_mean video_encoder=vjepa2-large obj
 V=(video_encoder=vjepa2-large objective=infonce lr=3e-4)
 train method=video_only-vjepa2 fusion=video_only "${V[@]}"
 train method=text_only-vjepa2 fusion=text_only 'extra_conditions=[text_shuffled]' "${V[@]}"
-train method=early-vjepa2 fusion=early 'extra_conditions=[video_only,text_shuffled]' "${V[@]}"
+train method=mid-vjepa2 fusion=mid 'extra_conditions=[video_only,text_shuffled]' "${V[@]}"
 train method=cross_attn-vjepa2 fusion=cross_attn d_h=256 \
     'extra_conditions=[video_only,text_shuffled]' "${V[@]}"
 
