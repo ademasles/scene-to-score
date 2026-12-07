@@ -28,7 +28,7 @@ dropout: 0.1
 
 # Training protocol
 lr: 3.0e-4
-weight_decay: 1.0e-2
+weight_decay: 1.0e-4         # the setting of every reported run
 batch_size: 512
 max_epochs: 100
 patience: 10
