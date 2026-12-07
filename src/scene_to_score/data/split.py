@@ -62,7 +62,7 @@ def write_validation_movies(movie_ids: Sequence[int], path: Path = VALIDATION_MO
 
 def _read_metadata(path: Path) -> dict[int, dict[str, str]]:
     required = {"movie_id", "split", "year", "genres", "imdb_description"}
-    optional = {"youtube_description"}
+    optional = {"youtube_description", "imdb_id", "youtube_id"}
     with path.open(newline="") as file:
         reader = csv.DictReader(file)
         if reader.fieldnames is None or not required.issubset(reader.fieldnames):
@@ -90,6 +90,59 @@ def _validate_metadata_splits(
                 f"(only in split files: {sorted(clip_movies - metadata_movies)[:10]}, "
                 f"only in metadata: {sorted(metadata_movies - clip_movies)[:10]})"
             )
+
+
+def cross_split_duplicates(
+    metadata: Mapping[int, Mapping[str, str]], part_of: Mapping[int, str], key: str
+) -> list[list[int]]:
+    """Groups of films sharing ``key`` (e.g. ``imdb_id``) that sit in more than one part.
+
+    OSSL-v2 holds some films twice under two movie ids. When the copies fall in different parts
+    (train, val, test), evaluation scores a film the model was trained on. Films without a value
+    for ``key`` are ignored, and so are films outside ``part_of``.
+    """
+    groups: dict[str, list[int]] = {}
+    for movie_id, row in metadata.items():
+        value = row.get(key, "").strip()
+        if value and movie_id in part_of:
+            groups.setdefault(value, []).append(movie_id)
+    crossing = [
+        sorted(members) for members in groups.values() if len({part_of[m] for m in members}) > 1
+    ]
+    return sorted(crossing)
+
+
+def _duplicate_lines(
+    metadata: Mapping[int, Mapping[str, str]], part_of: Mapping[int, str]
+) -> list[str]:
+    lines = []
+    for key in ("imdb_id", "youtube_id"):
+        if not any(row.get(key, "").strip() for row in metadata.values()):
+            continue
+        crossing = cross_split_duplicates(metadata, part_of, key)
+        pairs = ", ".join(
+            "/".join(str(m) for m in group) + f" ({'/'.join(part_of[m] for m in group)})"
+            for group in crossing
+        )
+        lines.append(
+            f"- Films duplicated across parts (same `{key}`): {len(crossing)}"
+            + (f": {pairs}." if crossing else ".")
+        )
+    held_out = sorted(
+        {
+            m
+            for key in ("imdb_id", "youtube_id")
+            for group in cross_split_duplicates(metadata, part_of, key)
+            for m in group
+            if part_of[m] != "train"
+        }
+    )
+    if held_out:
+        lines.append(
+            "- Their validation and test copies can be left out of evaluation with "
+            f"`just compare 'exclude_movies=[{','.join(map(str, held_out))}]'`."
+        )
+    return lines
 
 
 def audit_report(
@@ -120,6 +173,7 @@ def audit_report(
         except ValueError:
             missing_years += 1
 
+    part_of = {clip.movie_id: part for part, clips in splits.items() for clip in clips}
     year_range = f"{min(years)}-{max(years)}" if years else "unavailable"
     year_1977 = years[1977]
     histogram: Counter[int] = Counter()
@@ -143,6 +197,7 @@ def audit_report(
         f"- Release-year range: {year_range}; missing/unparseable year: {missing_years}.",
         f"- Year histogram by decade: {histogram_text}.",
         f"- {year_note}",
+        *_duplicate_lines(metadata, part_of),
         "",
         "| Split | Films | Clips | Segments |",
         "|---|---:|---:|---:|",

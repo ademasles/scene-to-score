@@ -50,7 +50,8 @@ R@10 in %, between films.
 
 \* 67 % of these hits come from one film; its film-bootstrap interval is [1.3, 13.7].
 
-"Video only" is the `video_only` fusion (a learned null text in place of the film's text);
+"Video only" is the `video_only` fusion (it does not read the text; the learned null text
+belongs to `early` and `cross_attn`);
 "mean of tokens" is the `video_mean` reference. Both read V-JEPA 2 and train with InfoNCE.
 
 The `evaluate` reports also give R@1, R@5, median rank, MRR, a per-film R@10 and an intra-film
@@ -86,7 +87,9 @@ excludes 0.
    on 100 test films. The comparison does not isolate motion: the two encoders differ in
    training data and objective, resolution (256 against 224) and number of tokens. We also feed
    V-JEPA 2 only 16 frames over 10 s (it was trained on 64-frame clips), average its patch tokens
-   over space, then average its 8 time steps.
+   over space, then average its 8 time steps. A pre-registered follow-up lifts these limits on 400 films
+   in cross-validation ([`experiments/vjepa2-motion.md`](experiments/vjepa2-motion.md)):
+   shuffling the frames, 64 frames or an attentive probe make no measurable difference.
 4. **Late fusion adds nothing**: α lands between 0.8 and 1, so it is almost the video model.
 5. **The text alone is weak.** It describes the whole film, not the scene, so every scene of a
    film gets the same text.
@@ -95,13 +98,16 @@ excludes 0.
 
 After scoring the test set, we found that test film 858 is training film 258: the same YouTube
 video, uploaded twice in OSSL-v2. 81 % of its segments have a music within cosine 0.97 of a
-training music, and it accounts for 51 % of early fusion's test hits. Without it, every test
-R@10 is roughly halved, but all the conclusions above stay the same.
+training music, and it accounts for 51 % of early fusion's test hits. Without it, the test
+R@10 of every trained model is roughly halved (the references barely move), but all the
+conclusions above stay the same.
 
 OSSL-v2 has 23 groups of duplicate films (same IMDb id; 21 with the same YouTube video), 7 of
 which straddle its train and test splits or our validation list: 3 train-test (83/533, 258/858,
-782/1067) and 4 train-validation (204/1411, 912/1219, 1324/1640, 595/603). In our subset, two
-are present: 258/858 (train-test) and 204/1411 (train-validation).
+782/1067) and 4 train-validation (204/1411, 912/1219, 1324/1640, and a group of nine uploads,
+595 to 603). In our subset, two are present: 258/858 (train-test) and 204/1411 (train-validation).
+
+`just make-split` now lists these groups and the evaluation copies to leave out.
 
 We kept the official numbers and report the test without film 858 beside them, rather than
 retraining after having seen the test. The fix for future work is to deduplicate OSSL-v2 by film
@@ -131,8 +137,6 @@ GPU memory peaks were sampled with `nvidia-smi`, so they are lower bounds.
 - **Listening test.** All measures are taken on the predicted vector, before MusicLDM.
 - **Multi-hypothesis head** (`n_hypotheses` > 1), **text variants** (`just ablate-text`) and
   **grayscale video**: implemented, not run for the report.
-- **A test of motion itself**: V-JEPA 2 on shuffled or frozen frames, more frames per segment,
-  or an attentive probe instead of the means.
 
 ## Reproduce
 

@@ -9,7 +9,14 @@ from scene_to_score.features.cache import Features, write_features, write_target
 from scene_to_score.heads import Head
 from scene_to_score.losses import InfoNCE, cosine_loss, winners
 from scene_to_score.predictions import load_predictions, prediction_path
-from scene_to_score.train import conditions_of, evaluation_rows, recall_at_k, run, val_movies
+from scene_to_score.train import (
+    VideoAttnPool,
+    conditions_of,
+    evaluation_rows,
+    recall_at_k,
+    run,
+    val_movies,
+)
 
 
 def _unit(*shape: int, seed: int = 0) -> torch.Tensor:
@@ -69,6 +76,22 @@ def test_val_movies_reads_the_committed_list_or_draws_ten_percent(tmp_path: Path
     assert val_movies(tmp_path / "val.txt", movies) == {"3", "7"}
 
 
+def test_attentive_probe_reads_real_tokens_in_order() -> None:
+    torch.manual_seed(0)
+    probe = VideoAttnPool(16, d_h=8, d_model=16, n_heads=2, max_len=6).eval()
+    tokens = torch.randn(2, 5, 16)
+    mask = torch.tensor([[True] * 5, [True, True, True, False, False]])
+    out = probe(tokens, mask)
+    assert out.shape == (2, 8) and torch.isfinite(out).all()
+    padded = tokens.clone()
+    padded[1, 3:] = 100.0  # padding never reaches the output
+    torch.testing.assert_close(probe(padded, mask), out)
+    reversed_ = tokens.flip(1)  # positions make the probe see the order, unlike the mean
+    assert not torch.allclose(probe(reversed_, torch.ones(2, 5, dtype=torch.bool))[0], out[0])
+    with pytest.raises(ValueError, match="at most 6"):
+        probe(torch.randn(1, 7, 16), torch.ones(1, 7, dtype=torch.bool))
+
+
 def _cache(root: Path, split: str, movies: range, rng: np.random.Generator) -> None:
     ids = [f"{m}_{c}_0_3000@{s}" for m in movies for c in range(3) for s in (0, 1000, 2000)]
     z = rng.normal(size=(len(ids), 512)).astype(np.float32)
@@ -110,3 +133,41 @@ def test_run_trains_and_writes_contract_predictions(tmp_path: Path) -> None:
         predictions = load_predictions(path)
         assert len(predictions.segment_ids) == n and predictions.n_hypotheses == 2
     assert (tmp_path / "out" / "ckpt" / cfg.method / "seed0.pt").exists()
+
+
+def test_run_stops_early_on_other_films_and_can_skip_the_test_set(tmp_path: Path) -> None:
+    from hydra import compose, initialize_config_dir
+
+    rng = np.random.default_rng(0)
+    _cache(tmp_path / "features", "train", range(10), rng)
+    (tmp_path / "val.txt").write_text("0\n1\n")
+    (tmp_path / "stop.txt").write_text("2\n3\n")
+    (tmp_path / "clash.txt").write_text("1\n4\n")
+    config_dir = Path(__file__).resolve().parents[1] / "configs"
+    common = [
+        f"paths.features_dir={tmp_path / 'features'}",
+        f"outputs_dir={tmp_path / 'out'}",
+        f"val_movies_file={tmp_path / 'val.txt'}",
+        "video_encoder=tiny",
+        "fusion=video_attn",
+        "device=cpu",
+        "d_h=32",
+        "hidden=32",
+        "batch_size=16",
+        "max_epochs=2",
+        "write_test=false",
+    ]
+    with initialize_config_dir(version_base=None, config_dir=str(config_dir)):
+        cfg = compose(
+            config_name="train", overrides=[*common, f"stop_movies_file={tmp_path / 'stop.txt'}"]
+        )
+        clash = compose(
+            config_name="train", overrides=[*common, f"stop_movies_file={tmp_path / 'clash.txt'}"]
+        )
+    run(cfg)  # no test cache exists: write_test=false must not read it
+    preds = tmp_path / "out" / "preds"
+    val = load_predictions(prediction_path(preds, cfg.method, 0, "val", "video_only"))
+    assert {s.split("_")[0] for s in val.segment_ids} == {"0", "1"}
+    assert not prediction_path(preds, cfg.method, 0, "test", "video_only").exists()
+    with pytest.raises(ValueError, match="share films"):
+        run(clash)

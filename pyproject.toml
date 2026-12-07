@@ -17,7 +17,6 @@ dependencies = [
     "torch>=2.14.1",
     "tqdm>=4.70.1",
     "transformers>=5.22.1",
-    "wandb>=0.30.0",
 ]
 
 [build-system]
@@ -53,6 +52,7 @@ include = ["src", "tests", "scripts"]
 dev = [
     "basedpyright>=1.40.1",
     "ipykernel>=7.4.0",
+    "matplotlib>=3.11.2",
     "pre-commit>=4.6.2",
     "pytest>=9.1.1",
     "ruff>=0.16.9",

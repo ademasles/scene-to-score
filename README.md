@@ -31,6 +31,11 @@ flowchart LR
 Between-film R@10 on 100 unseen test films (2,111 clips, chance 0.5 %), mean ± std over 3 seeds.
 Full tables, paired differences and diagnostics: [docs/results.md](docs/results.md).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/results-dark.svg">
+  <img alt="Test R@10 per method against chance, and paired differences with their 95 % intervals" src="docs/figures/results-light.svg">
+</picture>
+
 | Method | Validation | Test | Test without film 858 |
 |---|---|---|---|
 | Early fusion, video + text | 14.5 ± 0.6 | **5.8 ± 0.1** | **3.0 ± 0.2** |
@@ -47,12 +52,31 @@ What we can claim, from paired film-bootstrap intervals:
   (pairwise cosine 0.78) than the real musics are (0.49).
 - **The fusions read the text**: the real text beats another film's text (+1.3 to +2.0 points on
   test). But their gain over video alone (+0.6) is within the noise.
-- **V-JEPA 2 and DINOv2 tie on test**, although V-JEPA 2 led on the 33 validation films.
+- **V-JEPA 2 and DINOv2 tie on test**, although V-JEPA 2 led on the 33 validation films. A
+  pre-registered follow-up on 400 films finds no use of motion either: shuffled frames, 64 frames
+  instead of 16 or an attentive probe change nothing measurable
+  ([docs/experiments/vjepa2-motion.md](docs/experiments/vjepa2-motion.md)).
 
 **Data leakage, found after scoring the test.** Test film 858 is the same YouTube video as
 training film 258, a duplicate inside OSSL-v2, and it holds half of the test hits. We report the
 test with and without it; all conclusions hold without it. See
 [docs/results.md](docs/results.md#data-leakage).
+
+## Listen
+
+Two 10 s clips of *Out West* (1918, public domain), a test film never seen in training. The
+music is generated from the video alone: V-JEPA 2 features, the InfoNCE head, then MusicLDM
+(seed 0). The original soundtrack, added by the uploader of this silent film, is on
+[YouTube](https://www.youtube.com/watch?v=1flP1bDj7vQ).
+
+https://github.com/user-attachments/assets/6ab72a9e-6b0e-414d-8694-595f60fee2df
+
+https://github.com/user-attachments/assets/0a2f6729-7c53-4f99-8c09-56e665de6de6
+
+These clips were picked among the successes: for both, the real music is the nearest of about
+2,000 candidates from other films. Only 3.3 % of test clips (seed 0, without the duplicated film)
+have their real music in the top 10, so they show what the model does when it works, not how
+often it does.
 
 ## Quick start
 
@@ -123,7 +147,7 @@ Xet transfer is blocked, set `HF_HUB_DISABLE_XET=1`.
 | Video | 16 frames per segment. V-JEPA 2-L: patch tokens averaged over space, 8 time steps × 1,024. DINOv2-L: CLS token of each frame, 16 × 1,024 | Video encoder against a strong image encoder, same frames |
 | Text | CLAP text of the film's metadata (genres, year, synopsis), 143 tokens × 768 | OSSL-v2 publishes no subtitles or transcripts |
 | Target | CLAP audio vector of the segment's music, 512-d, from the checkpoint shipped with MusicLDM | The predicted vector can condition MusicLDM directly (`prompt_embeds`) |
-| Fusions | `video_only` (learned null text), `text_only`, `early` (pooled video and text concatenated), `cross_attn` (video queries over text, 2 layers, d = 256), `late` (α z_video + (1 − α) z_text, α chosen on validation) | Modality dropout (p = 0.3) lets every fusion run without text |
+| Fusions | `video_only` (video only, the text is not read), `text_only`, `early` (pooled video and text concatenated), `cross_attn` (video queries over text, 2 layers, d = 256), `late` (α z_video + (1 − α) z_text, α chosen on validation) | Modality dropout (p = 0.3) on a learned null text lets `early` and `cross_attn` run without text |
 | Objectives | Symmetric InfoNCE with a learned temperature; or regression, mean of $1-\cos(\hat z, z)$ | A scene admits several musics: regression is expected to average them |
 | Evaluation | Between-film R@10, R@1, R@5, median rank, MRR; seeds averaged; paired film bootstrap | Clips of a film are not independent, so films are resampled |
 

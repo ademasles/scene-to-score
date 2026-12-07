@@ -10,7 +10,10 @@ splits: [train, test]
 n_frames: 16            # same frames for both encoders; V-JEPA 2 turns them into 8 tubelets
 batch_size: 8
 max_segments: null      # cap per split, for timing runs; recorded as partial in meta.json
+chunk_segments: 500     # saved as soon as encoded; a killed run resumes from the last chunk
 gray: false             # colour ablation: writes to video/<encoder>-gray
+frame_order: ordered    # ordered | shuffled | frozen (controls): video/<encoder>-<order>
+grid: 1                 # V-JEPA 2: keep a grid x grid of spatial tokens per tubelet
 half: true
 device: cuda            # fails fast without a GPU; device=cpu to force the CPU
 

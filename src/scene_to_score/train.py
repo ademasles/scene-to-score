@@ -1,9 +1,9 @@
 """Train a fusion + head on cached features and write predictions.
 
 Run with ``just train``. Fusions: ``video_mean`` (masked mean of the video tokens, the original
-VideoOnly reference) and, from ``fusion.py``, ``video_only``, ``text_only``, ``early`` and
-``cross_attn``. The text comes from the film-level cache ``text/clap-<text_variant>/`` (split
-``movies``); a segment uses the text of its movie.
+VideoOnly reference), ``video_attn`` (attentive probe over them) and, from ``fusion.py``,
+``video_only``, ``text_only``, ``early`` and ``cross_attn``. The text comes from the film-level
+cache ``text/clap-<text_variant>/`` (split ``movies``); a segment uses the text of its movie.
 
 Conditions: ``both`` is the real text, ``video_only`` forces the null text,
 ``text_shuffled`` gives every movie the text of another movie of the same split (the same swap
@@ -82,7 +82,48 @@ class VideoMeanPool(nn.Module):
         return self.proj(pooled)
 
 
-FUSIONS: dict[str, Callable[..., nn.Module]] = {"video_mean": VideoMeanPool}
+class VideoAttnPool(nn.Module):
+    """Attentive probe over the video tokens: one learned query, learned token positions.
+
+    The tokens are normalised and projected to ``d_model``; a position embedding per token index
+    (time step, or time step and grid cell) keeps their order, which the mean discards. The
+    query attends over the real tokens only, and the result is projected to ``d_h``.
+    """
+
+    def __init__(
+        self, d_video: int, d_h: int = 1024, d_model: int = 256, n_heads: int = 4, max_len: int = 64
+    ) -> None:
+        super().__init__()
+        self.d_h = d_h
+        self.max_len = max_len
+        self.proj = nn.Sequential(nn.LayerNorm(d_video), nn.Linear(d_video, d_model))
+        self.position = nn.Parameter(torch.zeros(max_len, d_model))
+        self.query = nn.Parameter(torch.zeros(1, 1, d_model))
+        nn.init.trunc_normal_(self.position, std=0.02)
+        nn.init.trunc_normal_(self.query, std=0.02)
+        self.attn = nn.MultiheadAttention(d_model, n_heads, batch_first=True)
+        self.out = nn.Sequential(nn.LayerNorm(d_model), nn.Linear(d_model, d_h), nn.GELU())
+
+    def forward(
+        self,
+        v_tok: torch.Tensor,
+        v_mask: torch.Tensor,
+        t_tok: torch.Tensor | None = None,
+        t_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        length = v_tok.shape[1]
+        if length > self.max_len:
+            raise ValueError(f"{length} video tokens, the probe holds at most {self.max_len}")
+        x = self.proj(v_tok) + self.position[:length]
+        query = self.query.expand(len(x), -1, -1)
+        pooled, _ = self.attn(query, x, x, key_padding_mask=~v_mask, need_weights=False)
+        return self.out(pooled.squeeze(1))
+
+
+FUSIONS: dict[str, Callable[..., nn.Module]] = {
+    "video_mean": VideoMeanPool,
+    "video_attn": VideoAttnPool,
+}
 # Fusions that read the text, and those that have a learned null text (modality dropout).
 TEXT_FUSIONS = ("text_only", "early", "cross_attn")
 NULL_TEXT_FUSIONS = ("early", "cross_attn")
@@ -401,17 +442,30 @@ def run(cfg: DictConfig) -> dict[str, float]:
     if cfg.fusion in TEXT_FUSIONS:
         texts = load_texts(features_dir / "text" / f"clap-{cfg.text_variant}", cfg.text_input)
     full_train = load_split(video_dir, target_dir, "train", texts)
-    held_out = val_movies(Path(cfg.val_movies_file), [movie_of(s) for s in full_train.ids])
-    is_val = np.array([movie_of(s) in held_out for s in full_train.ids])
-    train, val = (
-        full_train.subset(np.flatnonzero(~is_val)),
-        full_train.subset(np.flatnonzero(is_val)),
+    movies = [movie_of(s) for s in full_train.ids]
+    held_out = val_movies(Path(cfg.val_movies_file), movies)
+    is_val = np.array([m in held_out for m in movies])
+    # Optional third part: early stopping on other films than the evaluated ones (cross-validation)
+    stop_file = cfg.get("stop_movies_file")
+    stop_movies = set(Path(stop_file).read_text().split()) if stop_file else set()
+    if stop_movies & held_out:
+        raise ValueError("stop_movies_file and val_movies_file share films")
+    is_stop = np.array([m in stop_movies for m in movies])
+    train = full_train.subset(np.flatnonzero(~is_val & ~is_stop))
+    val = full_train.subset(np.flatnonzero(is_val))
+    stop = full_train.subset(np.flatnonzero(is_stop)) if stop_movies else val
+    splits = [("val", val)]
+    if cfg.get("write_test", True):
+        splits.append(("test", load_split(video_dir, target_dir, "test", texts)))
+    log.info(
+        "segments: %d train, %d early stopping, %s",
+        len(train.ids),
+        len(stop.ids),
+        ", ".join(f"{len(split.ids)} {name}" for name, split in splits),
     )
-    test = load_split(video_dir, target_dir, "test", texts)
-    log.info("segments: %d train, %d val, %d test", len(train.ids), len(val.ids), len(test.ids))
 
     model = build(cfg, train.v_tok.shape[-1], None if texts is None else texts.d_text).to(device)
-    model, best = fit(model, train, val, cfg, device)
+    model, best = fit(model, train, stop, cfg, device)
 
     out = Path(cfg.outputs_dir)
     ckpt = out / "ckpt" / cfg.method / f"seed{cfg.seed}.pt"
@@ -425,7 +479,7 @@ def run(cfg: DictConfig) -> dict[str, float]:
         ckpt,
     )
     for condition in conditions:
-        for name, split in (("val", val), ("test", test)):
+        for name, split in splits:
             z_hat = predict_condition(model, split, device, cfg.batch_size, condition, cfg.fusion)
             path = prediction_path(out / "preds", cfg.method, cfg.seed, name, condition)
             save_predictions(path, Predictions(split.ids, z_hat.numpy().astype(np.float32)))
