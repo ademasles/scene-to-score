@@ -85,4 +85,59 @@ The new caches are written next to the existing ones: `video/vjepa2-large-shuffl
 
 ## Results
 
-Not run yet.
+Run on 6-7 December 2026, code `9a0fffa`, folds `d98f206`, all 150 runs completed. Nothing above
+this section was changed after the runs.
+
+Between-film R@10 pooled over the five folds: 7,222 clips of 400 films, chance 0.14 %. Each clip
+competes with the clips of the 399 other films, so the scores are lower than on the 33 validation
+films of the main results (13 %, chance 1.6 %); relative to chance they are comparable.
+
+| Run | R@10 (%) |
+|---|---|
+| `dino-mean` | 1.0 ± 0.1 |
+| `dino-attn` | 0.9 ± 0.0 |
+| `vj16-mean` | 1.0 ± 0.1 |
+| `vj16-attn` | 0.9 ± 0.0 |
+| `vj16-shuffled-mean` | 0.8 ± 0.0 |
+| `vj16-shuffled-attn` | 0.8 ± 0.2 |
+| `vj16-frozen-mean` | 0.6 ± 0.1 |
+| `vj16-grid-attn` | 0.9 ± 0.0 |
+| `vj64-mean` | 1.0 ± 0.1 |
+| `vj64-attn` | 0.9 ± 0.0 |
+
+Pre-registered comparisons, paired film bootstrap (points of R@10, 95 % interval):
+
+| Difference | Hypothesis | R@10 | Interval |
+|---|---|---|---|
+| `vj16-mean − vj16-shuffled-mean` | H1 | +0.2 | [−0.0, +0.4] |
+| `vj16-mean − vj16-frozen-mean` | H1 | **+0.4** | **[+0.1, +0.6]** |
+| `vj16-attn − vj16-shuffled-attn` | H1 | +0.1 | [−0.1, +0.2] |
+| `vj16-attn − vj16-mean` | H2 | −0.1 | [−0.3, +0.1] |
+| `dino-attn − dino-mean` | H2 | −0.1 | [−0.2, +0.1] |
+| `vj16-attn − dino-attn` | H2 | −0.0 | [−0.3, +0.2] |
+| `vj64-attn − vj16-attn` | H3 | +0.1 | [−0.1, +0.2] |
+
+**H1 is not supported.** Frozen frames cost 0.4 points, on every fold. But shuffling the frames,
+which keeps the same images and only breaks their order, costs 0.2 points with the mean and 0.1
+with the probe, and both intervals reach zero. A single repeated frame shows less of
+the scene than 16 different frames, which would hurt an image encoder too, so the frozen control
+alone does not show that V-JEPA 2 uses motion.
+
+**H2 is not supported.** The attentive probe does no better than the mean, for V-JEPA 2 or for
+DINOv2, and keeping a 2 × 2 grid of space changes nothing (`vj16-grid-attn` 0.9 %).
+
+**H3 is not supported.** 64 frames do as well as 16, with the mean or the probe.
+
+So in this setup the video model's temporal information does not show in the music prediction:
+V-JEPA 2 ties with DINOv2, as on the test set of the main results, and its order, density and
+pooling of frames make no measurable difference. What the predictor uses is closer to what the
+scene looks like than to how it moves.
+
+Diagnostics:
+
+- No run collapses: the mean pairwise cosine of the predictions is 0.04 to 0.06, against 0.46
+  between the true musics.
+- The best epoch on the early-stopping fold is usually between 1 and 5; frozen frames sometimes
+  peak at epoch 0, before any useful training.
+- The scores are small in absolute terms (about 1 % against 0.14 % for chance), and so are the
+  differences: an effect under about 0.3 points cannot be ruled out.

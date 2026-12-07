@@ -52,7 +52,10 @@ What we can claim, from paired film-bootstrap intervals:
   (pairwise cosine 0.78) than the real musics are (0.49).
 - **The fusions read the text**: the real text beats another film's text (+1.3 to +2.0 points on
   test). But their gain over video alone (+0.6) is within the noise.
-- **V-JEPA 2 and DINOv2 tie on test**, although V-JEPA 2 led on the 33 validation films.
+- **V-JEPA 2 and DINOv2 tie on test**, although V-JEPA 2 led on the 33 validation films. A
+  pre-registered follow-up on 400 films finds no use of motion either: shuffled frames, 64 frames
+  instead of 16 or an attentive probe change nothing measurable
+  ([docs/experiments/vjepa2-motion.md](docs/experiments/vjepa2-motion.md)).
 
 **Data leakage, found after scoring the test.** Test film 858 is the same YouTube video as
 training film 258, a duplicate inside OSSL-v2, and it holds half of the test hits. We report the

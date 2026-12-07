@@ -87,7 +87,9 @@ excludes 0.
    on 100 test films. The comparison does not isolate motion: the two encoders differ in
    training data and objective, resolution (256 against 224) and number of tokens. We also feed
    V-JEPA 2 only 16 frames over 10 s (it was trained on 64-frame clips), average its patch tokens
-   over space, then average its 8 time steps.
+   over space, then average its 8 time steps. A pre-registered follow-up lifts these limits on 400 films
+   in cross-validation ([`experiments/vjepa2-motion.md`](experiments/vjepa2-motion.md)):
+   shuffling the frames, 64 frames or an attentive probe make no measurable difference.
 4. **Late fusion adds nothing**: α lands between 0.8 and 1, so it is almost the video model.
 5. **The text alone is weak.** It describes the whole film, not the scene, so every scene of a
    film gets the same text.
@@ -135,8 +137,6 @@ GPU memory peaks were sampled with `nvidia-smi`, so they are lower bounds.
 - **Listening test.** All measures are taken on the predicted vector, before MusicLDM.
 - **Multi-hypothesis head** (`n_hypotheses` > 1), **text variants** (`just ablate-text`) and
   **grayscale video**: implemented, not run for the report.
-- **A test of motion itself**: V-JEPA 2 on shuffled or frozen frames, more frames per segment,
-  or an attentive probe instead of the means.
 
 ## Reproduce
 
