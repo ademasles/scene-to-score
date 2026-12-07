@@ -154,8 +154,8 @@ def test_mux_keeps_every_frame_when_the_music_is_shorter(tmp_path: Path) -> None
         assert sum(1 for _ in container.decode(video=0)) == 20
 
 
-@pytest.mark.parametrize("fusion", ["early", "cross_attn"])
-def test_a_text_fusion_runs_on_the_null_text(tmp_path: Path, fusion: str) -> None:
+@pytest.mark.parametrize("fusion", ["mid", "cross_attn"])
+def test_a_text_fusion_runs_on_the_mask_token(tmp_path: Path, fusion: str) -> None:
     torch.manual_seed(0)
     train_cfg = {**TRAIN_CFG, "fusion": fusion, "d_h": 16, "fusion_dropout": 0.0}
     model = build(OmegaConf.create(train_cfg), 4, 6)

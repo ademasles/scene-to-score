@@ -109,17 +109,17 @@ def test_text_batch_follows_the_movie_of_each_segment() -> None:
     assert split(None).text_batch([0]) == (None, None)
 
 
-def test_conditions_on_a_fusion_with_null_text() -> None:
-    m, s = model("early"), split(bank())
-    both = run(m, s, "both", "early")
-    video_only = run(m, s, "video_only", "early")
-    shuffled = run(m, s, "text_shuffled", "early")
+def test_conditions_on_a_fusion_with_a_mask_token() -> None:
+    m, s = model("mid"), split(bank())
+    both = run(m, s, "both", "mid")
+    video_only = run(m, s, "video_only", "mid")
+    shuffled = run(m, s, "text_shuffled", "mid")
     assert both.shape == (len(s.ids), D_OUT)
     assert not torch.allclose(both, video_only)
     assert not torch.allclose(both, shuffled)
     # video_only does not depend on the texts at all.
     other = split(TextBank(bank().row, torch.randn(4, 3, D_TEXT).half(), bank().mask))
-    torch.testing.assert_close(video_only, run(m, other, "video_only", "early"))
+    torch.testing.assert_close(video_only, run(m, other, "video_only", "mid"))
     # shuffling is the same as feeding the swapped texts by hand.
     source = shuffled_movies([movie_of(i) for i in s.ids], SHUFFLE_SEED)
     torch.testing.assert_close(shuffled, predict(m, s, torch.device("cpu"), 3, source=source))
@@ -134,8 +134,8 @@ def test_batch_size_does_not_change_predictions() -> None:
 def test_unavailable_conditions_are_refused() -> None:
     s = split(bank())
     with pytest.raises(ValueError, match="text_only"):
-        run(model("early"), s, "text_only", "early")
-    with pytest.raises(ValueError, match="null text"):
+        run(model("mid"), s, "text_only", "mid")
+    with pytest.raises(ValueError, match="mask token"):
         run(model("text_only"), s, "video_only", "text_only")
     # the text_only model can be asked for its own condition and for shuffled texts
     run(model("text_only"), s, "text_only", "text_only")
@@ -153,8 +153,11 @@ def test_without_texts_the_text_conditions_are_refused() -> None:
 def test_available_conditions_follow_the_inputs() -> None:
     assert available_conditions("video_mean", "full", "dinov2-large") == {"video_only"}
     assert "gray" in available_conditions("video_mean", "full", "dinov2-large-gray")
-    assert "noyear" not in available_conditions("early", "full", "dinov2-large")
-    assert "noyear" in available_conditions("early", "noyear", "dinov2-large")
+    assert "noyear" not in available_conditions("mid", "full", "dinov2-large")
+    assert "noyear" in available_conditions("mid", "noyear", "dinov2-large")
+    assert available_conditions("early", "full", "dinov2-large") == available_conditions(
+        "mid", "full", "dinov2-large"
+    )  # checkpoints saved before the rename
 
 
 def test_load_texts_without_tokens_needs_pooled(tmp_path: Path) -> None:
@@ -209,15 +212,15 @@ def _train(tmp_path: Path, *overrides: str) -> None:
 
 def test_training_with_text_then_late_fusion(tmp_path: Path) -> None:
     _caches(tmp_path / "features")
-    _train(tmp_path, "fusion=early", "method=early", "extra_conditions=[video_only,text_shuffled]")
+    _train(tmp_path, "fusion=mid", "method=mid", "extra_conditions=[video_only,text_shuffled]")
     _train(tmp_path, "fusion=video_only", "method=video-only")
     _train(tmp_path, "fusion=text_only", "method=text-only", "extra_conditions=[text_shuffled]")
     preds = tmp_path / "out" / "preds"
     for split_name in ("val", "test"):
         for condition in ("both", "video_only", "text_shuffled"):
-            assert prediction_path(preds, "early", 0, split_name, condition).exists()
-    state = torch.load(tmp_path / "out" / "ckpt" / "early" / "seed0.pt", weights_only=False)
-    assert state["config"]["fusion"] == "early"
+            assert prediction_path(preds, "mid", 0, split_name, condition).exists()
+    state = torch.load(tmp_path / "out" / "ckpt" / "mid" / "seed0.pt", weights_only=False)
+    assert state["config"]["fusion"] == "mid"
 
     def late(text_condition: str, out_condition: str, *, reuse_alpha: bool) -> float:
         return run_seed(
@@ -244,7 +247,7 @@ def test_training_with_text_then_late_fusion(tmp_path: Path) -> None:
         (("fusion=video_only", "condition=text_shufled"), "unknown conditions"),
         (("fusion=video_only", "condition=text_shuffled"), "not available"),
         (("fusion=text_only", "condition=video_only"), "not available"),
-        (("fusion=early", "condition=noyear"), "not available"),
+        (("fusion=mid", "condition=noyear"), "not available"),
         (("fusion=video_mean", "condition=gray"), "not available"),
     ],
 )
@@ -257,4 +260,4 @@ def test_bad_conditions_stop_before_training(
 
 def test_text_fusions_need_the_text_features() -> None:
     with pytest.raises(ValueError, match="needs the text"):
-        build_fusion("early", D_VIDEO, None, D_H)
+        build_fusion("mid", D_VIDEO, None, D_H)

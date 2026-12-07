@@ -1,7 +1,7 @@
 # Paired comparisons of methods on between-film R@10, and R@10 with films left out, e.g.
-#   just compare 'pairs=[[early-vjepa2:both,video_only-vjepa2:video_only]]'
+#   just compare 'pairs=[[mid-vjepa2:both,video_only-vjepa2:video_only]]'
 #   just compare split=test confirm_test=true 'exclude_movies=[858]' \
-#     'methods=[early-vjepa2:both]' 'pairs=[[early-vjepa2:both,early-vjepa2:text_shuffled]]'
+#     'methods=[mid-vjepa2:both]' 'pairs=[[mid-vjepa2:both,mid-vjepa2:text_shuffled]]'
 defaults:
   - paths: default
   - _self_

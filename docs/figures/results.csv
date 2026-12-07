@@ -1,14 +1,14 @@
 kind,label,value,low,high
-r10,Early fusion,5.8,,
+r10,Mid fusion,5.8,,
 r10,Cross-attention,5.8,,
 r10,Video only,5.2,,
-r10,"Early, shuffled texts",4.5,,
-r10,"Video only, regression",3.5,,
+r10,"Mid, permuted texts",4.5,,
+r10,"Video only, cosine loss",3.5,,
 r10,Text only,2.8,,
 chance,Chance,0.49,,
-diff,InfoNCE − regression,1.9,0.1,4.8
-diff,Cross-attention − shuffled texts,2.0,0.5,3.9
-diff,Early − shuffled texts,1.3,0.3,2.7
-diff,Early − video only,0.6,-0.5,1.9
+diff,InfoNCE − cosine loss,1.9,0.1,4.8
+diff,Cross-attention − permuted texts,2.0,0.5,3.9
+diff,Mid − permuted texts,1.3,0.3,2.7
+diff,Mid − video only,0.6,-0.5,1.9
 diff,Cross-attention − video only,0.6,-0.5,1.7
 diff,V-JEPA 2 − DINOv2,0.1,-0.9,1.3

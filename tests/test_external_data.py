@@ -244,11 +244,11 @@ def _external_cache(root: Path) -> None:
     ("fusion", "scene_text", "conditions"),
     [
         ("video_only", True, {"video_only"}),
-        ("early", False, {"video_only"}),
-        ("early", True, {"video_only", "scene_text"}),
+        ("mid", False, {"video_only"}),
+        ("mid", True, {"video_only", "scene_text"}),
     ],
 )
-def test_predict_checkpoints_uses_the_null_text_unless_asked(
+def test_predict_checkpoints_uses_the_mask_token_unless_asked(
     tmp_path: Path, fusion: str, scene_text: bool, conditions: set[str]
 ) -> None:
     from omegaconf import OmegaConf

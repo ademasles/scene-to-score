@@ -21,7 +21,7 @@ Two differences from OSSL-v2 limit what the out-of-domain table says:
   or the full soundtrack. On Condensed Movies it is the mix, dialogue and effects included, so the
   CLAP target is not the music alone; the table title states it.
 - **Text.** The models learned from the film's metadata (genres, year, synopsis); a manifest gives
-  a scene description. `predict-external` therefore runs fusions on their null text (written as
+  a scene description. `predict-external` therefore runs fusions on their mask token (written as
   `video_only`) and refuses text-only models. `scene_text=true` adds a `scene_text` run on the
   descriptions, to be read as a separate experiment.
 
@@ -47,7 +47,7 @@ just extract-external dataset=condensed-movies \
 
 # Apply the OSSL-v2 checkpoints and write the regular retrieval table
 just predict-external dataset=v2m-bench confirm_test=true \
-  methods='[early-vjepa2-large-full,cross_attn-vjepa2-large-full]' video_encoder=vjepa2-large
+  methods='[mid-vjepa2-large-full,cross_attn-vjepa2-large-full]' video_encoder=vjepa2-large
 ```
 
 `predict-external` requires the matching OSSL-v2 checkpoints in `outputs/ckpt/<method>/seed<k>.pt`.

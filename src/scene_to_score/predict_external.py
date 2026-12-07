@@ -2,7 +2,7 @@
 
 The models learned from the film's metadata text (genres, year, synopsis), while an external
 manifest gives a description of the scene: a different input. So by default a fusion runs on
-its null text and is written under ``video_only``, like a video-only model. ``scene_text=true``
+its mask token and is written under ``video_only``, like a video-only model. ``scene_text=true``
 also runs it on the scene descriptions, written under ``scene_text`` and to be read as a
 separate experiment. A text-only model has nothing to read here and is refused.
 """
@@ -22,7 +22,7 @@ from scene_to_score.features.cache import read_features, read_targets
 from scene_to_score.predictions import Predictions, prediction_path, save_predictions
 from scene_to_score.seed import pick_device
 from scene_to_score.train import (
-    NULL_TEXT_FUSIONS,
+    MASK_TOKEN_FUSIONS,
     TEXT_FUSIONS,
     Split,
     TextBank,
@@ -139,7 +139,7 @@ def predict_checkpoints(
             model.load_state_dict(checkpoint["state_dict"])
             # (condition written, condition asked of the model)
             runs = [("video_only", "video_only")]
-            if scene_text and cfg.fusion in NULL_TEXT_FUSIONS:
+            if scene_text and cfg.fusion in MASK_TOKEN_FUSIONS:
                 runs.append(("scene_text", "both"))
             for written, asked in runs:
                 z_hat = predict_condition(model, text, device, batch_size, asked, cfg.fusion)

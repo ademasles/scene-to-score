@@ -2,10 +2,10 @@
 
 Run with ``just train``. Fusions: ``video_mean`` (masked mean of the video tokens, the original
 VideoOnly reference), ``video_attn`` (attentive probe over them) and, from ``fusion.py``,
-``video_only``, ``text_only``, ``early`` and ``cross_attn``. The text comes from the film-level
+``video_only``, ``text_only``, ``mid`` and ``cross_attn``. The text comes from the film-level
 cache ``text/clap-<text_variant>/`` (split ``movies``); a segment uses the text of its movie.
 
-Conditions: ``both`` is the real text, ``video_only`` forces the null text,
+Conditions: ``both`` is the real text, ``video_only`` forces the mask token,
 ``text_shuffled`` gives every movie the text of another movie of the same split (the same swap
 for every training seed). ``condition=auto`` names the condition from the inputs the model reads.
 ``extra_conditions`` writes more prediction files from the same trained model. Conditions that
@@ -124,9 +124,9 @@ FUSIONS: dict[str, Callable[..., nn.Module]] = {
     "video_mean": VideoMeanPool,
     "video_attn": VideoAttnPool,
 }
-# Fusions that read the text, and those that have a learned null text (modality dropout).
-TEXT_FUSIONS = ("text_only", "early", "cross_attn")
-NULL_TEXT_FUSIONS = ("early", "cross_attn")
+# Fusions that read the text, and those that have a learned mask token (modality dropout).
+TEXT_FUSIONS = ("text_only", "mid", "cross_attn", "early")
+MASK_TOKEN_FUSIONS = ("mid", "cross_attn", "early")  # "early": earlier name of "mid"
 CONDITIONS = ("both", "video_only", "text_only", "text_shuffled", "noyear", "gray")
 SHUFFLE_SEED = 0  # text_shuffled: the same swap of texts for every training seed
 
@@ -137,7 +137,7 @@ def available_conditions(fusion: str, text_variant: str, video_encoder: str) -> 
     noyear = {"noyear"} if text_variant == "noyear" else set()
     if fusion == "text_only":
         return {"text_only", "text_shuffled"} | noyear
-    if fusion in NULL_TEXT_FUSIONS:
+    if fusion in MASK_TOKEN_FUSIONS:
         return {"both", "video_only", "text_shuffled"} | noyear | gray
     return {"video_only"} | gray
 
@@ -145,7 +145,7 @@ def available_conditions(fusion: str, text_variant: str, video_encoder: str) -> 
 def conditions_of(cfg: DictConfig) -> list[str]:
     """Conditions to write, checked against the model; ``auto`` is the model's regular output."""
     regular = "text_only" if cfg.fusion == "text_only" else "video_only"
-    if cfg.fusion in NULL_TEXT_FUSIONS:
+    if cfg.fusion in MASK_TOKEN_FUSIONS:
         regular = "both"
     first = regular if cfg.condition == "auto" else str(cfg.condition)
     conditions = list(dict.fromkeys([first, *cfg.get("extra_conditions", [])]))
@@ -320,7 +320,7 @@ def predict(
     text_missing: bool = False,
 ) -> torch.Tensor:
     """Predictions of a split. ``source`` swaps the texts between movies, ``text_missing``
-    replaces them by the null text; both default to the real text."""
+    replaces them by the mask token; both default to the real text."""
     model.eval()
     out = []
     for i in range(0, len(split.ids), batch_size):
@@ -358,8 +358,8 @@ def predict_condition(
     if condition in ("both", "noyear", "gray"):
         return predict(model, split, device, batch_size)
     if condition == "video_only":
-        if fusion not in NULL_TEXT_FUSIONS:
-            raise ValueError(f"fusion {fusion!r} has no null text for the video_only condition")
+        if fusion not in MASK_TOKEN_FUSIONS:
+            raise ValueError(f"fusion {fusion!r} has no mask token for the video_only condition")
         return predict(model, split, device, batch_size, text_missing=True)
     if condition == "text_shuffled":
         source = shuffled_movies([movie_of(s) for s in split.ids], SHUFFLE_SEED)
